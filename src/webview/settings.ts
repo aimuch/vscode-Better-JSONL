@@ -22,9 +22,9 @@ export class SettingsPanel {
     this.el.className = 'settings';
     this.el.setAttribute('role', 'dialog');
     this.el.setAttribute('aria-modal', 'true');
-    this.el.setAttribute('aria-label', t('Better JSONL settings'));
+    this.el.setAttribute('aria-label', t('JSONL Next settings'));
     this.el.innerHTML = `
-      <div class="settings-head"><h2>${t('Settings')}</h2><span class="dim">Better JSONL</span><button class="icon-btn settings-close" aria-label="${t('Close settings')}">${icon('close', 16)}</button></div>
+      <div class="settings-head"><h2>${t('Settings')}</h2><span class="dim">JSONL Next</span><button class="icon-btn settings-close" aria-label="${t('Close settings')}">${icon('close', 16)}</button></div>
       <div class="settings-content" tabindex="0"></div>
       <div class="settings-foot"><span class="dim">${t('Saved to your VS Code settings.')}</span><a href="#" class="settings-link">${t('Open in VS Code Settings')}</a></div>`;
     this.content = this.el.querySelector('.settings-content') as HTMLElement;

@@ -882,9 +882,9 @@ await scenario('W35', 'A read error while a large file loads is shown; replaced 
     }),
   );
   await page.waitForFunction(() => document.querySelector('.boot')?.textContent.includes('Loading'));
-  await send(page, { type: 'notice', message: 'Better JSONL could not read the file: ENOENT' });
+  await send(page, { type: 'notice', message: 'JSONL Next could not read the file: ENOENT' });
   await page.waitForTimeout(100);
-  check.eq('the message takes the place of the progress text', await page.locator('.boot').innerText(), 'Better JSONL could not read the file: ENOENT');
+  check.eq('the message takes the place of the progress text', await page.locator('.boot').innerText(), 'JSONL Next could not read the file: ENOENT');
   // Every "init" builds new views (the preview follows the active editor). The old ones must let go of the window.
   const cdp = await page.context().newCDPSession(page);
   const listeners = async () => {
@@ -1255,7 +1255,7 @@ await scenario('W47', 'Graph overview: shows when the graph is larger than the v
 });
 
 await scenario('W48', 'One JSON value over the string limit: an array is read item by item, another value from the bytes; a compressed file', [], async ({ page, check, shot }) => {
-  await page.addInitScript(() => (window.__betterJsonlByteJsonAt = 1000));
+  await page.addInitScript(() => (window.__jsonlNextByteJsonAt = 1000));
   await openBlank(page);
   // An object that is mostly one array: its items become records, read when needed.
   const doc = { meta: { n: 1 }, rows: Array.from({ length: 2000 }, (_, i) => ({ id: i, name: 'n' + i + 'é😀' })) };
@@ -1878,7 +1878,7 @@ function renderReport(web, host, ui) {
       <ul>${ui.results.map((c) => `<li class="${c.ok ? 'ok' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.label)}${c.ok ? '' : ` — got <code>${esc(JSON.stringify(c.actual)?.slice(0, 300))}</code>`}</li>`).join('')}</ul>
       <div class="shots">${(ui.shots ?? []).map((s) => `<figure><a href="${s.file}"><img src="${s.file}" alt="${esc(s.label)}" loading="lazy"></a><figcaption>${esc(s.label)}</figcaption></figure>`).join('')}</div></section>`
     : '<p>UI results not found (run npm run test:e2e:ui).</p>';
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Better JSONL E2E report</title>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>JSONL Next E2E report</title>
 <style>
 :root{color-scheme:light dark;--bg:#fafafa;--fg:#1d1d1f;--dim:#5f6368;--card:#fff;--line:#e2e2e2;--ok:#0a7d3e;--bad:#c62828}
 @media (prefers-color-scheme:dark){:root{--bg:#141416;--fg:#e8e8ea;--dim:#a0a4ad;--card:#1d1e22;--line:#2e3036;--ok:#4cc38a;--bad:#ff6b6b}}
@@ -1893,7 +1893,7 @@ li.ok{color:var(--fg)}li.bad{color:var(--bad)}code{font-size:12px}.shots{display
 figure{margin:0;width:min(100%,540px)}figure img{width:100%;border:1px solid var(--line);border-radius:6px}figcaption{color:var(--dim);font-size:12px}
 pre.crash{color:var(--bad);white-space:pre-wrap;font-size:12px}@media (max-width:700px){.sc ul{columns:1}}
 </style></head><body><main>
-<h1>Better JSONL · E2E report</h1>
+<h1>JSONL Next · E2E report</h1>
 <p class="meta">Generated ${esc(web.when)} · rerun with <code>npm run test:e2e</code></p>
 <div class="kpis"><div class="kpi">Webview scenarios<b>${web.passed}/${web.passed + web.failed}</b></div><div class="kpi">Extension host tests<b>${hostPassed}</b></div><div class="kpi">VS Code UI checks<b>${uiPassed}</b></div></div>
 <h2>Extension host (VS Code)</h2>

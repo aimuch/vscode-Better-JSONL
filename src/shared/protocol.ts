@@ -1,4 +1,4 @@
-// Messages between the extension host and the Better JSONL webview.
+// Messages between the extension host and the JSONL Next webview.
 import type { Lang, LanguageSetting } from './i18n';
 
 export type ViewKind = 'formatted' | 'grid' | 'graph';
@@ -15,7 +15,7 @@ export type LineMutation =
   | { op: 'delete'; lines: number[] }
   | { op: 'rewrite'; edits: { line: number; original: string; text: string }[] };
 
-/** Settings the webview may change (keys under "betterJsonl."). */
+/** Settings the webview may change (keys under "jsonlNext."). */
 export const SETTING_KEYS = [
   'theme',
   'wordWrap',

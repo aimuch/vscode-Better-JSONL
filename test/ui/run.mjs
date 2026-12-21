@@ -31,7 +31,7 @@ const check = (label, ok, actual) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 await mkdir(outDir, { recursive: true });
-const work = await mkdtemp(join(tmpdir(), 'better-jsonl-ui-'));
+const work = await mkdtemp(join(tmpdir(), 'jsonl-next-ui-'));
 let proc;
 let browser;
 try {
@@ -115,9 +115,9 @@ try {
 
   const crowded = await titleButtons();
   check('the crowd extension fills the title bar (some of its buttons overflow)', crowded.filter((x) => x.startsWith('Aaa crowd')).length < 12, crowded);
-  check('prism button is the first title-bar button (editor focused)', crowded[0]?.startsWith('Better JSONL: Open Preview to the Side'), crowded);
+  check('prism button is the first title-bar button (editor focused)', crowded[0]?.startsWith('JSONL Next: Open Preview to the Side'), crowded);
   const icon = await page.evaluate(async () => {
-    const a = document.querySelector('.editor-group-container.active .editor-actions [aria-label^="Better JSONL: Open Preview to the Side"]');
+    const a = document.querySelector('.editor-group-container.active .editor-actions [aria-label^="JSONL Next: Open Preview to the Side"]');
     if (!a) return { found: false };
     const css = getComputedStyle(a);
     const url = (css.backgroundImage.match(/url\("?(.*?)"?\)/) || [])[1];
@@ -132,16 +132,16 @@ try {
   check('prism icon image loads and has a size (it is visible)', icon.found && icon.size?.w > 0 && icon.size?.h > 0 && icon.box.w > 0, icon);
   await shoot('title-crowded.png', 'Editor title bar with 12 other buttons: the prism button stays first');
   const more = await moreActions();
-  check('prism button is not in the More Actions menu', !more.some((x) => x.includes('Better JSONL')), more);
+  check('prism button is not in the More Actions menu', !more.some((x) => x.includes('JSONL Next')), more);
 
   await page.click('.part.sidebar, .activitybar').catch(() => {});
   await sleep(800);
   const unfocused = await titleButtons();
-  check('prism button stays when the editor loses focus', unfocused.some((x) => x.startsWith('Better JSONL: Open Preview to the Side')), unfocused);
+  check('prism button stays when the editor loses focus', unfocused.some((x) => x.startsWith('JSONL Next: Open Preview to the Side')), unfocused);
 
-  await page.click('.editor-group-container.active .editor-actions [aria-label^="Better JSONL: Open Preview to the Side"]');
+  await page.click('.editor-group-container.active .editor-actions [aria-label^="JSONL Next: Open Preview to the Side"]');
   const opened = await page
-    .waitForFunction(() => [...document.querySelectorAll('.tab .label-name')].some((t) => t.textContent?.startsWith('Better JSONL · events.jsonl')), null, { timeout: 15000 })
+    .waitForFunction(() => [...document.querySelectorAll('.tab .label-name')].some((t) => t.textContent?.startsWith('JSONL Next · events.jsonl')), null, { timeout: 15000 })
     .then(() => true)
     .catch(() => false);
   check('clicking the prism button opens the preview beside the editor', opened);
@@ -157,7 +157,7 @@ try {
     }
     if (!frame) await sleep(250);
   }
-  check('the Better JSONL webview is reachable', !!frame);
+  check('the JSONL Next webview is reachable', !!frame);
   if (frame) {
     const wrapped = () => frame.evaluate(() => document.body.classList.contains('wrap'));
     const before = await wrapped();
@@ -174,11 +174,11 @@ try {
     await frame.waitForSelector('.settings.active', { timeout: 5000 });
     await frame.click('.settings-seg[data-key="theme"] .seg-btn[data-value="light"]');
     let saved = '';
-    for (let t = 0; t < 20 && !saved.includes('"betterJsonl.theme": "light"'); t++) {
+    for (let t = 0; t < 20 && !saved.includes('"jsonlNext.theme": "light"'); t++) {
       await sleep(250);
       saved = await readFile(join(userData, 'User/settings.json'), 'utf8').catch(() => '');
     }
-    check('the settings panel writes VS Code settings.json', saved.includes('"betterJsonl.theme": "light"'), saved);
+    check('the settings panel writes VS Code settings.json', saved.includes('"jsonlNext.theme": "light"'), saved);
     const bodyBg = await frame.evaluate(() => getComputedStyle(document.body).backgroundColor);
     check('the light theme is applied', bodyBg === 'rgb(255, 255, 255)', bodyBg);
     await sleep(400);

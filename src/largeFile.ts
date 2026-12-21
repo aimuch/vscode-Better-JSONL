@@ -11,7 +11,7 @@ import type { Compression } from './fileEdit';
 /** A large file goes to the webview in pieces of about this size. */
 export const CHUNK = 4 * 1024 * 1024;
 
-/** Compressed files Better JSONL opens (.gz, .br, .zst): the inner name says JSON or JSON Lines. */
+/** Compressed files JSONL Next opens (.gz, .br, .zst): the inner name says JSON or JSON Lines. */
 const GZIP = /\.(jsonl|ndjson|jsonlines|json)\.gz$/i;
 const BROTLI = /\.(jsonl|ndjson|jsonlines|json)\.br$/i;
 const ZSTD = /\.(jsonl|ndjson|jsonlines|json)\.zst$/i;

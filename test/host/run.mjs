@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { downloadAndUnzipVSCode, runTests } from '@vscode/test-electron';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const work = await mkdtemp(join(tmpdir(), 'better-jsonl-e2e-'));
+const work = await mkdtemp(join(tmpdir(), 'jsonl-next-e2e-'));
 const fixtures = join(work, 'fixtures');
 await cp(join(root, 'test/fixtures'), fixtures, { recursive: true });
 await mkdir(join(root, 'test-results'), { recursive: true });
@@ -40,10 +40,10 @@ try {
       '--new-window',
     ],
     extensionTestsEnv: {
-      BETTER_JSONL_FIXTURES: fixtures,
-      BETTER_JSONL_RESULTS: process.env.MOCHA_GREP ? join(work, 'partial.json') : join(root, 'test-results/host-e2e.json'),
+      JSONL_NEXT_FIXTURES: fixtures,
+      JSONL_NEXT_RESULTS: process.env.MOCHA_GREP ? join(work, 'partial.json') : join(root, 'test-results/host-e2e.json'),
       MOCHA_GREP: process.env.MOCHA_GREP ?? '',
-      BETTER_JSONL_BIG_MB: process.env.BETTER_JSONL_BIG_MB ?? '',
+      JSONL_NEXT_BIG_MB: process.env.JSONL_NEXT_BIG_MB ?? '',
     },
   });
   console.log('Host E2E passed. Results: test-results/host-e2e.json');

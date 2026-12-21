@@ -1,13 +1,13 @@
 {
-  "name": "better-jsonl",
-  "displayName": "Better JSONL",
+  "name": "jsonl-next",
+  "displayName": "JSONL Next",
   "description": "%description%",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "andy",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/aimuch/vscode-Better-JSONL.git"
+    "url": "https://github.com/aimuch/vscode-jsonl-next.git"
   },
   "icon": "media/icon.png",
   "engines": {
@@ -36,7 +36,7 @@
   "main": "./dist/extension.js",
   "activationEvents": [
     "onLanguage:jsonl",
-    "onWebviewPanel:betterJsonl.preview"
+    "onWebviewPanel:jsonlNext.preview"
   ],
   "contributes": {
     "languages": [
@@ -51,8 +51,8 @@
     ],
     "customEditors": [
       {
-        "viewType": "betterJsonl.viewer",
-        "displayName": "Better JSONL",
+        "viewType": "jsonlNext.viewer",
+        "displayName": "JSONL Next",
         "selector": [
           {
             "filenamePattern": "*.jsonl"
@@ -73,8 +73,8 @@
         "priority": "option"
       },
       {
-        "viewType": "betterJsonl.compressed",
-        "displayName": "Better JSONL",
+        "viewType": "jsonlNext.compressed",
+        "displayName": "JSONL Next",
         "selector": [
           {
             "filenamePattern": "*.jsonl.gz"
@@ -118,7 +118,7 @@
     ],
     "commands": [
       {
-        "command": "betterJsonl.openPreviewToSide",
+        "command": "jsonlNext.openPreviewToSide",
         "title": "%command.openPreviewToSide%",
         "icon": {
           "light": "media/glyph-light.svg",
@@ -126,178 +126,178 @@
         }
       },
       {
-        "command": "betterJsonl.openPreview",
+        "command": "jsonlNext.openPreview",
         "title": "%command.openPreview%"
       },
       {
-        "command": "betterJsonl.openInViewer",
+        "command": "jsonlNext.openInViewer",
         "title": "%command.openInViewer%"
       },
       {
-        "command": "betterJsonl.openAsText",
+        "command": "jsonlNext.openAsText",
         "title": "%command.openAsText%",
         "icon": "$(go-to-file)"
       },
       {
-        "command": "betterJsonl.showFormatted",
+        "command": "jsonlNext.showFormatted",
         "title": "%command.showFormatted%"
       },
       {
-        "command": "betterJsonl.showGrid",
+        "command": "jsonlNext.showGrid",
         "title": "%command.showGrid%"
       },
       {
-        "command": "betterJsonl.showGraph",
+        "command": "jsonlNext.showGraph",
         "title": "%command.showGraph%"
       },
       {
-        "command": "betterJsonl.toggleExpandMode",
+        "command": "jsonlNext.toggleExpandMode",
         "title": "%command.toggleExpandMode%"
       },
       {
-        "command": "betterJsonl.toggleWordWrap",
+        "command": "jsonlNext.toggleWordWrap",
         "title": "%command.toggleWordWrap%"
       },
       {
-        "command": "betterJsonl.expandLines",
+        "command": "jsonlNext.expandLines",
         "title": "%command.expandLines%"
       },
       {
-        "command": "betterJsonl.compactLines",
+        "command": "jsonlNext.compactLines",
         "title": "%command.compactLines%"
       },
       {
-        "command": "betterJsonl.convertFormat",
+        "command": "jsonlNext.convertFormat",
         "title": "%command.convertFormat%"
       },
       {
-        "command": "betterJsonl.compareFiles",
+        "command": "jsonlNext.compareFiles",
         "title": "%command.compareFiles%"
       },
       {
-        "command": "betterJsonl.mergeFiles",
+        "command": "jsonlNext.mergeFiles",
         "title": "%command.mergeFiles%"
       }
     ],
     "menus": {
       "editor/title": [
         {
-          "command": "betterJsonl.openPreviewToSide",
+          "command": "jsonlNext.openPreviewToSide",
           "when": "resourceLangId == json || resourceLangId == jsonc || resourceLangId == jsonl || resourceExtname == .json || resourceExtname == .jsonc || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .jsonlines",
           "group": "navigation@-100"
         },
         {
-          "command": "betterJsonl.openAsText",
-          "when": "activeCustomEditorId == betterJsonl.viewer",
+          "command": "jsonlNext.openAsText",
+          "when": "activeCustomEditorId == jsonlNext.viewer",
           "group": "navigation"
         }
       ],
       "editor/title/context": [
         {
-          "command": "betterJsonl.openPreviewToSide",
+          "command": "jsonlNext.openPreviewToSide",
           "when": "resourceExtname == .json || resourceExtname == .jsonc || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .jsonlines || resourceExtname == .gz || resourceExtname == .br || resourceExtname == .zst",
-          "group": "0_betterJsonl@1"
+          "group": "0_jsonlNext@1"
         },
         {
-          "command": "betterJsonl.openInViewer",
+          "command": "jsonlNext.openInViewer",
           "when": "resourceExtname == .json || resourceExtname == .jsonc || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .jsonlines || resourceExtname == .gz || resourceExtname == .br || resourceExtname == .zst",
-          "group": "0_betterJsonl@2"
+          "group": "0_jsonlNext@2"
         }
       ],
       "editor/context": [
         {
-          "command": "betterJsonl.openPreviewToSide",
+          "command": "jsonlNext.openPreviewToSide",
           "when": "editorLangId == json || editorLangId == jsonc || editorLangId == jsonl || resourceExtname == .json || resourceExtname == .jsonc || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .jsonlines",
-          "group": "0_betterJsonl@1"
+          "group": "0_jsonlNext@1"
         },
         {
-          "command": "betterJsonl.openInViewer",
+          "command": "jsonlNext.openInViewer",
           "when": "editorLangId == json || editorLangId == jsonc || editorLangId == jsonl || resourceExtname == .json || resourceExtname == .jsonc || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .jsonlines",
-          "group": "0_betterJsonl@2"
+          "group": "0_jsonlNext@2"
         },
         {
-          "command": "betterJsonl.expandLines",
+          "command": "jsonlNext.expandLines",
           "when": "editorLangId == jsonl || editorLangId == json || resourceExtname == .jsonl || resourceExtname == .jsonlines || resourceExtname == .ndjson",
-          "group": "0_betterJsonl@3"
+          "group": "0_jsonlNext@3"
         },
         {
-          "command": "betterJsonl.compactLines",
+          "command": "jsonlNext.compactLines",
           "when": "editorLangId == jsonl || editorLangId == json || resourceExtname == .jsonl || resourceExtname == .jsonlines || resourceExtname == .ndjson",
-          "group": "0_betterJsonl@4"
+          "group": "0_jsonlNext@4"
         },
         {
-          "command": "betterJsonl.convertFormat",
+          "command": "jsonlNext.convertFormat",
           "when": "editorLangId == jsonl || editorLangId == json || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .jsonlines || resourceExtname == .ndjson",
-          "group": "0_betterJsonl@5"
+          "group": "0_jsonlNext@5"
         },
         {
-          "command": "betterJsonl.compareFiles",
+          "command": "jsonlNext.compareFiles",
           "when": "editorLangId == jsonl || editorLangId == json || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .jsonlines || resourceExtname == .ndjson",
-          "group": "0_betterJsonl@6"
+          "group": "0_jsonlNext@6"
         }
       ],
       "explorer/context": [
         {
-          "command": "betterJsonl.openPreviewToSide",
+          "command": "jsonlNext.openPreviewToSide",
           "when": "resourceExtname == .json || resourceExtname == .jsonc || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .jsonlines || resourceExtname == .gz || resourceExtname == .br || resourceExtname == .zst",
           "group": "navigation@20"
         },
         {
-          "command": "betterJsonl.openInViewer",
+          "command": "jsonlNext.openInViewer",
           "when": "resourceExtname == .json || resourceExtname == .jsonc || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .jsonlines || resourceExtname == .gz || resourceExtname == .br || resourceExtname == .zst",
           "group": "navigation@21"
         },
         {
-          "command": "betterJsonl.compareFiles",
+          "command": "jsonlNext.compareFiles",
           "when": "resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .jsonlines || resourceExtname == .gz || resourceExtname == .br || resourceExtname == .zst",
           "group": "navigation@22"
         },
         {
-          "command": "betterJsonl.mergeFiles",
+          "command": "jsonlNext.mergeFiles",
           "when": "resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .jsonlines || resourceExtname == .gz || resourceExtname == .br || resourceExtname == .zst",
           "group": "navigation@23"
         }
       ],
       "commandPalette": [
         {
-          "command": "betterJsonl.openAsText",
-          "when": "activeCustomEditorId == betterJsonl.viewer || activeWebviewPanelId == betterJsonl.preview"
+          "command": "jsonlNext.openAsText",
+          "when": "activeCustomEditorId == jsonlNext.viewer || activeWebviewPanelId == jsonlNext.preview"
         },
         {
-          "command": "betterJsonl.expandLines",
+          "command": "jsonlNext.expandLines",
           "when": "editorLangId == jsonl || editorLangId == json || resourceExtname == .jsonl || resourceExtname == .jsonlines || resourceExtname == .ndjson"
         },
         {
-          "command": "betterJsonl.compactLines",
+          "command": "jsonlNext.compactLines",
           "when": "editorLangId == jsonl || editorLangId == json || resourceExtname == .jsonl || resourceExtname == .jsonlines || resourceExtname == .ndjson"
         },
         {
-          "command": "betterJsonl.convertFormat",
+          "command": "jsonlNext.convertFormat",
           "when": "editorLangId == jsonl || editorLangId == json || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .jsonlines || resourceExtname == .ndjson"
         },
         {
-          "command": "betterJsonl.compareFiles",
-          "when": "editorLangId == jsonl || editorLangId == json || activeCustomEditorId == betterJsonl.viewer || activeCustomEditorId == betterJsonl.compressed || activeWebviewPanelId == betterJsonl.preview"
+          "command": "jsonlNext.compareFiles",
+          "when": "editorLangId == jsonl || editorLangId == json || activeCustomEditorId == jsonlNext.viewer || activeCustomEditorId == jsonlNext.compressed || activeWebviewPanelId == jsonlNext.preview"
         }
       ]
     },
     "keybindings": [
       {
-        "command": "betterJsonl.openPreviewToSide",
+        "command": "jsonlNext.openPreviewToSide",
         "key": "ctrl+k j",
         "mac": "cmd+k j",
         "when": "editorTextFocus && editorLangId == json || editorTextFocus && editorLangId == jsonc || editorTextFocus && editorLangId == jsonl || editorTextFocus && resourceExtname == .jsonl || editorTextFocus && resourceExtname == .ndjson || editorTextFocus && resourceExtname == .jsonlines"
       },
       {
-        "command": "betterJsonl.toggleWordWrap",
+        "command": "jsonlNext.toggleWordWrap",
         "key": "alt+z",
-        "when": "activeWebviewPanelId == 'betterJsonl.preview' || activeCustomEditorId == 'betterJsonl.viewer' || activeCustomEditorId == 'betterJsonl.compressed'"
+        "when": "activeWebviewPanelId == 'jsonlNext.preview' || activeCustomEditorId == 'jsonlNext.viewer' || activeCustomEditorId == 'jsonlNext.compressed'"
       }
     ],
     "configuration": {
-      "title": "Better JSONL",
+      "title": "JSONL Next",
       "properties": {
-        "betterJsonl.defaultView": {
+        "jsonlNext.defaultView": {
           "type": "string",
           "enum": [
             "formatted",
@@ -312,7 +312,7 @@
           "default": "formatted",
           "description": "%config.defaultView%"
         },
-        "betterJsonl.theme": {
+        "jsonlNext.theme": {
           "type": "string",
           "enum": [
             "vscode",
@@ -329,7 +329,7 @@
           "default": "vscode",
           "description": "%config.theme%"
         },
-        "betterJsonl.language": {
+        "jsonlNext.language": {
           "type": "string",
           "enum": [
             "auto",
@@ -344,7 +344,7 @@
           "default": "auto",
           "description": "%config.language%"
         },
-        "betterJsonl.wordWrap": {
+        "jsonlNext.wordWrap": {
           "type": "string",
           "enum": [
             "followEditor",
@@ -359,7 +359,7 @@
           "default": "followEditor",
           "description": "%config.wordWrap%"
         },
-        "betterJsonl.jsonl.expandMode": {
+        "jsonlNext.jsonl.expandMode": {
           "type": "string",
           "enum": [
             "focus",
@@ -372,36 +372,36 @@
           "default": "focus",
           "description": "%config.jsonl.expandMode%"
         },
-        "betterJsonl.indent": {
+        "jsonlNext.indent": {
           "type": "integer",
           "minimum": 1,
           "maximum": 8,
           "default": 2,
           "description": "%config.indent%"
         },
-        "betterJsonl.graph.maxNodes": {
+        "jsonlNext.graph.maxNodes": {
           "type": "integer",
           "minimum": 50,
           "maximum": 20000,
           "default": 1500,
           "description": "%config.graph.maxNodes%"
         },
-        "betterJsonl.preview.followActiveEditor": {
+        "jsonlNext.preview.followActiveEditor": {
           "type": "boolean",
           "default": true,
           "description": "%config.preview.followActiveEditor%"
         },
-        "betterJsonl.syncSelection": {
+        "jsonlNext.syncSelection": {
           "type": "boolean",
           "default": true,
           "description": "%config.syncSelection%"
         },
-        "betterJsonl.formatDocument.enabled": {
+        "jsonlNext.formatDocument.enabled": {
           "type": "boolean",
           "default": false,
           "description": "%config.formatDocument.enabled%"
         },
-        "betterJsonl.expandLines.showReminder": {
+        "jsonlNext.expandLines.showReminder": {
           "type": "boolean",
           "default": true,
           "description": "%config.expandLines.showReminder%"

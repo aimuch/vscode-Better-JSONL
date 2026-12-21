@@ -359,7 +359,7 @@ export class GraphView implements View {
     if (!sources.length) {
       const p = this.app.model.isJsonl ? this.app.model.get(this.app.state.active) : this.app.model.get(0);
       this.showNote(p.kind === 'error' ? t('Line {0} is not valid JSON: {1}', this.app.state.active + 1, p.message) : t('Nothing to show for this line.'));
-    } else if (this.truncated) this.showNote(t('The graph stops at {0} nodes (setting betterJsonl.graph.maxNodes). Collapse nodes or pick a smaller record.', max.toLocaleString()));
+    } else if (this.truncated) this.showNote(t('The graph stops at {0} nodes (setting jsonlNext.graph.maxNodes). Collapse nodes or pick a smaller record.', max.toLocaleString()));
     else this.showNote('');
   }
 

@@ -145,7 +145,7 @@ const SETTING_VALUES: Record<SettingKey, (v: unknown) => boolean> = {
 };
 
 /**
- * Binds one Better JSONL webview to one file.
+ * Binds one JSONL Next webview to one file.
  * The file is named by its URI: the text document can close and open again while the view stays.
  */
 export class ViewerSession implements vscode.Disposable {
@@ -255,7 +255,7 @@ export class ViewerSession implements vscode.Disposable {
     }, null, this.disposables);
     vscode.window.onDidChangeTextEditorSelection((e) => this.onEditorSelection(e), null, this.disposables);
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('betterJsonl') || e.affectsConfiguration('editor.wordWrap')) this.post({ type: 'config', config: readConfig(this.doc) });
+      if (e.affectsConfiguration('jsonlNext') || e.affectsConfiguration('editor.wordWrap')) this.post({ type: 'config', config: readConfig(this.doc) });
     }, null, this.disposables);
   }
 
@@ -298,7 +298,7 @@ export class ViewerSession implements vscode.Disposable {
     this.selfOpened = false;
     this.lastReport = undefined;
     this.expected = undefined;
-    if (this.host === 'preview') this.panel.title = `Better JSONL · ${path.posix.basename(this.uri.path)}`;
+    if (this.host === 'preview') this.panel.title = `JSONL Next · ${path.posix.basename(this.uri.path)}`;
     this.watch();
     if (this.ready) this.sendInit();
   }
@@ -433,7 +433,7 @@ export class ViewerSession implements vscode.Disposable {
       const { title, text } = this.virtualDoc;
       this.post({
         type: 'init',
-        doc: { uri: `better-jsonl-merged://${encodeURIComponent(title)}`, fileName: title, languageId: 'jsonl', isJsonl: true, host: this.host, readOnly: true },
+        doc: { uri: `jsonl-next-merged://${encodeURIComponent(title)}`, fileName: title, languageId: 'jsonl', isJsonl: true, host: this.host, readOnly: true },
         text,
         bytes: Buffer.byteLength(text, 'utf8'),
         version: ++this.generation,
@@ -504,7 +504,7 @@ export class ViewerSession implements vscode.Disposable {
       large.decodedTail = tail;
       await this.panel.webview.postMessage({ type: 'chunk', version: generation, data: prev?.data ?? new Uint8Array(0), done: true, read: prev?.read ?? 0 } satisfies HostMessage);
     } catch (e) {
-      if (current()) this.post({ type: 'notice', message: t('Better JSONL could not read the file: {0}', errorMessage(e)) });
+      if (current()) this.post({ type: 'notice', message: t('JSONL Next could not read the file: {0}', errorMessage(e)) });
     } finally {
       if (current()) this.streamingLarge = false;
     }
@@ -617,7 +617,7 @@ export class ViewerSession implements vscode.Disposable {
         large.bytes = large.state.size;
       } while (this.appendAgain);
     } catch (e) {
-      this.post({ type: 'notice', message: t('Better JSONL could not read the file: {0}', errorMessage(e)) });
+      this.post({ type: 'notice', message: t('JSONL Next could not read the file: {0}', errorMessage(e)) });
     } finally {
       this.appending = false;
     }
@@ -812,7 +812,7 @@ export class ViewerSession implements vscode.Disposable {
           break;
         case 'copy':
           await vscode.env.clipboard.writeText(m.text);
-          vscode.window.setStatusBarMessage(t('Better JSONL: copied to clipboard'), 2000);
+          vscode.window.setStatusBarMessage(t('JSONL Next: copied to clipboard'), 2000);
           break;
         case 'openAsText':
           await this.openAsText();
@@ -838,7 +838,7 @@ export class ViewerSession implements vscode.Disposable {
           break;
       }
     } catch (e) {
-      void vscode.window.showErrorMessage(`Better JSONL: ${errorMessage(e)}`);
+      void vscode.window.showErrorMessage(`JSONL Next: ${errorMessage(e)}`);
     }
   }
 
@@ -927,7 +927,7 @@ export class ViewerSession implements vscode.Disposable {
     const uri = this.uri;
     if (!uri) return;
     if (this.large?.gzip) {
-      void vscode.window.showInformationMessage(t('Better JSONL: a compressed file has no text view.'));
+      void vscode.window.showInformationMessage(t('JSONL Next: a compressed file has no text view.'));
       return;
     }
     const column = this.visibleEditor()?.viewColumn ?? (this.host === 'preview' ? vscode.ViewColumn.One : vscode.ViewColumn.Beside);
@@ -1240,7 +1240,7 @@ export class ViewerSession implements vscode.Disposable {
       const text = await readAllUtf8(chosen, 10 * 1024 * 1024);
       this.post({ type: 'schemaLoaded', name: path.posix.basename(chosen.path), text });
     } catch (e) {
-      void vscode.window.showErrorMessage(t('Better JSONL could not read the file: {0}', errorMessage(e)));
+      void vscode.window.showErrorMessage(t('JSONL Next could not read the file: {0}', errorMessage(e)));
     }
   }
 
@@ -1278,7 +1278,7 @@ export class ViewerSession implements vscode.Disposable {
       const otherText = openDoc ? openDoc.getText() : await readAllUtf8(chosen);
       this.post({ type: 'fileDiff', otherName: path.posix.basename(chosen.path), otherText });
     } catch (e) {
-      void vscode.window.showErrorMessage(t('Better JSONL could not read the file: {0}', errorMessage(e)));
+      void vscode.window.showErrorMessage(t('JSONL Next could not read the file: {0}', errorMessage(e)));
     }
   }
 
@@ -1287,7 +1287,7 @@ export class ViewerSession implements vscode.Disposable {
     if (!uri) return;
     // VS Code shows a compressed file as binary data: there is no text to open.
     if (this.large?.gzip) {
-      void vscode.window.showInformationMessage(t('Better JSONL: a compressed file has no text view.'));
+      void vscode.window.showInformationMessage(t('JSONL Next: a compressed file has no text view.'));
       return;
     }
     if (this.host === 'editor') {
@@ -1305,7 +1305,7 @@ export class ViewerSession implements vscode.Disposable {
   }
 
   /**
-   * Writes one Better JSONL setting. It goes where the value in use comes from: the workspace
+   * Writes one JSONL Next setting. It goes where the value in use comes from: the workspace
    * when the workspace sets it, the user settings otherwise. (The settings have the window
    * scope, so a value in a workspace folder is never the one in use.)
    * Other sessions get it through the config event.
@@ -1313,7 +1313,7 @@ export class ViewerSession implements vscode.Disposable {
   private async setSetting(key: string, value: unknown): Promise<void> {
     if (!(SETTING_KEYS as readonly string[]).includes(key)) throw new Error(t('Unknown setting: {0}', key));
     if (!SETTING_VALUES[key as SettingKey](value)) throw new Error(t('Not a valid value for {0}: {1}', key, JSON.stringify(value)));
-    const cfg = vscode.workspace.getConfiguration('betterJsonl');
+    const cfg = vscode.workspace.getConfiguration('jsonlNext');
     const target = cfg.inspect(key)?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
     await cfg.update(key, value, target);
   }
@@ -1348,7 +1348,7 @@ export class ViewerSession implements vscode.Disposable {
     if (!target) return;
     const bytes = format === 'png' ? Buffer.from(data.replace(/^data:image\/png;base64,/, ''), 'base64') : Buffer.from(data, 'utf8');
     await vscode.workspace.fs.writeFile(target, bytes);
-    vscode.window.setStatusBarMessage(t('Better JSONL: saved {0}', path.basename(target.path)), 3000);
+    vscode.window.setStatusBarMessage(t('JSONL Next: saved {0}', path.basename(target.path)), 3000);
   }
 
   private html(webview: vscode.Webview): string {
@@ -1372,7 +1372,7 @@ export class ViewerSession implements vscode.Disposable {
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${style}">
-<title>Better JSONL</title>
+<title>JSONL Next</title>
 </head>
 <body>
 <div id="app"></div>

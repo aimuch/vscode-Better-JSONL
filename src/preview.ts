@@ -3,11 +3,11 @@ import { isSupportedDocument, LARGE_FILE_BYTES, previewFollowsActiveEditor } fro
 import { isGzipPath } from './largeFile';
 import { ViewerSession, type SessionEnv, type Target } from './session';
 
-export const PREVIEW_VIEW_TYPE = 'betterJsonl.preview';
+export const PREVIEW_VIEW_TYPE = 'jsonlNext.preview';
 
 /**
  * What to show for a file. A file above the VS Code limit for extensions (or one VS Code
- * cannot open as text) is a large file: Better JSONL reads it from disk itself.
+ * cannot open as text) is a large file: JSONL Next reads it from disk itself.
  */
 export async function resolveTarget(uri: vscode.Uri): Promise<Target> {
   if (isGzipPath(uri.path)) return { uri, bytes: (await vscode.workspace.fs.stat(uri)).size, gzip: true };
@@ -70,7 +70,7 @@ export class PreviewManager implements vscode.Disposable, vscode.WebviewPanelSer
     }
     const panel = vscode.window.createWebviewPanel(
       PREVIEW_VIEW_TYPE,
-      'Better JSONL',
+      'JSONL Next',
       { viewColumn: column, preserveFocus: toSide },
       { enableScripts: true, retainContextWhenHidden: true },
     );

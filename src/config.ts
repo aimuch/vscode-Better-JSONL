@@ -3,7 +3,7 @@ import { resolveLang, type LanguageSetting } from './shared/i18n';
 import type { ViewerConfig, WrapSetting } from './shared/protocol';
 
 /**
- * VS Code does not give extensions the text of a file above 50 MB. Better JSONL streams such a
+ * VS Code does not give extensions the text of a file above 50 MB. JSONL Next streams such a
  * file from disk in its own panel.
  */
 export const LARGE_FILE_BYTES = 50 * 1024 * 1024;
@@ -17,7 +17,7 @@ export function setTestMode(on: boolean): void {
 
 /** Settings for a viewer. `doc` scopes "editor.wordWrap" to the document's language. */
 export function readConfig(doc?: vscode.TextDocument): ViewerConfig {
-  const c = vscode.workspace.getConfiguration('betterJsonl');
+  const c = vscode.workspace.getConfiguration('jsonlNext');
   const wordWrap = c.get<WrapSetting>('wordWrap', 'followEditor');
   const editorWrap = vscode.workspace.getConfiguration('editor', doc).get<string>('wordWrap', 'off');
   return {
@@ -39,23 +39,23 @@ export function readConfig(doc?: vscode.TextDocument): ViewerConfig {
   };
 }
 
-/** The UI language: the "betterJsonl.language" setting, or the VS Code display language. */
+/** The UI language: the "jsonlNext.language" setting, or the VS Code display language. */
 export function uiLanguage() {
-  return resolveLang(vscode.workspace.getConfiguration('betterJsonl').get<string>('language', 'auto'), vscode.env.language);
+  return resolveLang(vscode.workspace.getConfiguration('jsonlNext').get<string>('language', 'auto'), vscode.env.language);
 }
 
 /** Off by default: Format Document must not change JSONL files unless the user asks for it. */
 export function formatDocumentEnabled(): boolean {
-  return vscode.workspace.getConfiguration('betterJsonl').get('formatDocument.enabled', false);
+  return vscode.workspace.getConfiguration('jsonlNext').get('formatDocument.enabled', false);
 }
 
 /** Read on every cursor move, so it does not build the whole viewer config. */
 export function syncSelectionEnabled(): boolean {
-  return vscode.workspace.getConfiguration('betterJsonl').get('syncSelection', true);
+  return vscode.workspace.getConfiguration('jsonlNext').get('syncSelection', true);
 }
 
 export function previewFollowsActiveEditor(): boolean {
-  return vscode.workspace.getConfiguration('betterJsonl').get('preview.followActiveEditor', true);
+  return vscode.workspace.getConfiguration('jsonlNext').get('preview.followActiveEditor', true);
 }
 
 const JSONL_EXT = /\.(jsonl|ndjson|jsonlines)$/i;

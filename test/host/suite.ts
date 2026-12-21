@@ -18,7 +18,7 @@ export function run(): Promise<void> {
   const modes = (title: string) => (title.match(/\[(F\d+(?:, ?F\d+)*)\]/)?.[1] ?? '');
   return new Promise((resolve, reject) => {
     const runner = mocha.run((failures) => {
-      const out = process.env.BETTER_JSONL_RESULTS;
+      const out = process.env.JSONL_NEXT_RESULTS;
       if (out) {
         mkdirSync(path.dirname(out), { recursive: true });
         const passed = rows.filter((r) => r.state === 'passed').length;

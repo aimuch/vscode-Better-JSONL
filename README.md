@@ -1,4 +1,4 @@
-# Better JSONL
+# JSONL Next
 
 **One file, three views.** View JSON and JSON Lines (`.jsonl`, `.ndjson`) as formatted cards, a nested grid, or a node graph — side by side with your editor and synced to your cursor.
 
@@ -6,10 +6,12 @@
 
 ## Install
 
-Download `better-jsonl-<version>.vsix` from the [GitHub Releases](../../releases) page, then either:
+Download `jsonl-next-<version>.vsix` from the [GitHub Releases](../../releases) page, then either:
 
 - In VS Code: Extensions view → `…` menu → **Install from VSIX…**, or
-- In a terminal: `code --install-extension better-jsonl-<version>.vsix`
+- In a terminal: `code --install-extension jsonl-next-<version>.vsix`
+
+**Coming from Better JSONL (1.1.0 or earlier)?** JSONL Next is the same extension under a new ID, so VS Code installs it next to the old one. Uninstall Better JSONL, then rename `betterJsonl.*` to `jsonlNext.*` in your `settings.json` and `keybindings.json`, and `betterJsonl.viewer` to `jsonlNext.viewer` in `workbench.editorAssociations`.
 
 ## Features
 
@@ -30,7 +32,7 @@ Download `better-jsonl-<version>.vsix` from the [GitHub Releases](../../releases
 - **SQL Query Mode**: run lightweight SQL queries (`SELECT service, COUNT(*), AVG(ms) WHERE status >= 500 GROUP BY service ORDER BY 2 DESC LIMIT 20`) directly in the search bar (auto-detected on `SELECT` or via the `SQL` toggle) and inspect/export the projected result table.
 - **JSON Schema Validation & Multi-Language Code Gen**: validate records against a `.schema.json` file (or pasted schema) and filter invalid lines in one click, or generate **TypeScript**, **JSON Schema**, **Pydantic**, **Zod**, **Go `struct`**, **Rust `serde`**, **DuckDB SQL**, and **Python Polars** snippets.
 - **Follow** (the arrow button, JSON Lines): the view stays at the last line while lines are added, like `tail -f`.
-- **Compare Lines, Cross-File Diff & Multi-File Merge**: select two lines to diff field by field, click **Compare with file…** (`betterJsonl.compareFiles`, with streaming hash-indexed support for >50 MB files and **LLM Chat Eval Side-by-Side**), or right-click multiple files in Explorer for **Merge Open JSON/JSONL Files…** (`betterJsonl.mergeFiles`).
+- **Compare Lines, Cross-File Diff & Multi-File Merge**: select two lines to diff field by field, click **Compare with file…** (`jsonlNext.compareFiles`, with streaming hash-indexed support for >50 MB files and **LLM Chat Eval Side-by-Side**), or right-click multiple files in Explorer for **Merge Open JSON/JSONL Files…** (`jsonlNext.mergeFiles`).
 - **Command Palette & Responsive Toolbar**: press `?` or `Cmd/Ctrl+Shift+P` for quick command/shortcut lookup; narrow split panes automatically fold analysis tools into `⋯ Tools`.
 - **Export & Redaction** (the download button): copy rows directly as **TSV (Excel / Sheets)** or stream exports as **JSON Lines (`.jsonl`)**, **CSV (`.csv`)**, **TSV (`.tsv`)**, **JSON Array (`.json`)**, **Markdown Table (`.md`)**, or **SQL (`CREATE TABLE` + `INSERT`, `.sql`)** — with optional **Redact secrets & PII** masking (also available via right-click **Copy redacted JSON**).
 
@@ -62,13 +64,13 @@ Download `better-jsonl-<version>.vsix` from the [GitHub Releases](../../releases
 
 ### Large and compressed files
 
-VS Code does not give extensions the text of a file above 50 MB, and has no text view for compressed files. Better JSONL reads these files from disk itself, in their own panel:
+VS Code does not give extensions the text of a file above 50 MB, and has no text view for compressed files. JSONL Next reads these files from disk itself, in their own panel:
 
 - A JSON Lines file shows while it loads: the first rows are there at once, and you can scroll, select and search as the rest arrives. A 300 MB file with 3.4 million lines takes about 8 seconds to load and scan on a recent laptop.
 - Only the lines on screen are decoded and parsed. Search runs in the background and shows its progress. In the Grid, sorting and column filters first read the columns they need (the status bar shows the progress).
 - **Edit a record** of a large JSON Lines file (the record editor or a grid cell), also of a compressed file and in other encodings: the line is replaced on disk (a compressed file is compressed again). The edit is refused when the file or the line changed since it was read, or when a character cannot be written in the file's encoding.
 - **Follow**: when a file only grows at its end (a log), the new lines are added to the view without reading the file again. A compressed file is decompressed again, and only what follows the text the view has is added. Without follow mode, a **Load new lines** button appears. Other changes show a **Reload** button.
-- **Compressed & Concatenated files**: `.jsonl.gz`, `.ndjson.gz`, `.jsonlines.gz`, `.json.gz`, `.jsonl.br`, `.ndjson.br`, `.jsonlines.br`, `.json.br`, `.jsonl.zst`, `.ndjson.zst`, `.jsonlines.zst`, and `.json.zst` open natively in Better JSONL, and multi-line concatenated JSON streams (`{\n  "a": 1\n}\n{\n  "b": 2\n}`) are automatically detected and shown as records.
+- **Compressed & Concatenated files**: `.jsonl.gz`, `.ndjson.gz`, `.jsonlines.gz`, `.json.gz`, `.jsonl.br`, `.ndjson.br`, `.jsonlines.br`, `.json.br`, `.jsonl.zst`, `.ndjson.zst`, `.jsonlines.zst`, and `.json.zst` open natively in JSONL Next, and multi-line concatenated JSON streams (`{\n  "a": 1\n}\n{\n  "b": 2\n}`) are automatically detected and shown as records.
 - **Encodings**: a UTF-16 byte order mark is read, and so is the `files.encoding` setting (for example `gbk`, `shiftjis`, `windows1252`).
 - One large JSON value (for example a 300 MB array) is parsed once, then opens with its members folded.
 - **Above about 512 MB** (too long for one JavaScript string): an array, or an object that is mostly one array, is read item by item. Its items are shown as records (as JSON Lines, read-only) and only their byte ranges are kept: a 600 MB array of 4.4 million items opens in about 9 seconds with about 1 GB of memory. Another value is parsed from the bytes as a whole and needs memory for all of it.
@@ -126,37 +128,37 @@ Right-click inside a JSON/JSONL editor, on its tab, or on the file in the Explor
 
 | Command | What it does |
 |---------|--------------|
-| **Better JSONL: Open Preview to the Side** | Opens the viewer beside the text editor. It follows the active JSON/JSONL editor and syncs the cursor. Also: the prism button at the top right of the editor (it is placed first, so a full title bar does not hide it), or `Cmd/Ctrl+K J`. |
-| **Better JSONL: Open Full View** | Opens the viewer in place of the text editor. Save and undo still work. |
+| **JSONL Next: Open Preview to the Side** | Opens the viewer beside the text editor. It follows the active JSON/JSONL editor and syncs the cursor. Also: the prism button at the top right of the editor (it is placed first, so a full title bar does not hide it), or `Cmd/Ctrl+K J`. |
+| **JSONL Next: Open Full View** | Opens the viewer in place of the text editor. Save and undo still work. |
 
-All commands are also in the Command Palette under `Better JSONL: …`.
+All commands are also in the Command Palette under `JSONL Next: …`.
 
 ## Commands for the text editor
 
 | Command | What it does |
 |---------|--------------|
-| **Better JSONL: Expand Selected Lines** (right-click menu) | Pretty-prints the selected lines in place (each line that is a JSON value). It uses the editor's own indentation (Tab Size, spaces or tabs). A reminder then offers **Compact Lines**; choose **Don't Show Again** to turn it off. |
-| **Better JSONL: Compact Lines** (right-click menu) | Turns the selections (or the whole file) back into one record per line. Blank lines stay. Nothing changes if any record is invalid. |
-| **Better JSONL: Convert JSON Array ↔ JSON Lines** (right-click menu) | Losslessly converts a top-level JSON array `[...]` into one record per line (`jsonl`), or wraps JSON Lines records into a pretty-printed JSON array (`json`), preserving >53-bit integer tokens. |
+| **JSONL Next: Expand Selected Lines** (right-click menu) | Pretty-prints the selected lines in place (each line that is a JSON value). It uses the editor's own indentation (Tab Size, spaces or tabs). A reminder then offers **Compact Lines**; choose **Don't Show Again** to turn it off. |
+| **JSONL Next: Compact Lines** (right-click menu) | Turns the selections (or the whole file) back into one record per line. Blank lines stay. Nothing changes if any record is invalid. |
+| **JSONL Next: Convert JSON Array ↔ JSON Lines** (right-click menu) | Losslessly converts a top-level JSON array `[...]` into one record per line (`jsonl`), or wraps JSON Lines records into a pretty-printed JSON array (`json`), preserving >53-bit integer tokens. |
 
 Both commands are in the right-click menu and the Command Palette for JSON and JSON Lines files. In a `.json` file, Compact Lines with no selection makes the whole document one compact line.
-| **Format Document** on a `.jsonl` file | Off by default: Format Document does not change JSONL files. Turn on `betterJsonl.formatDocument.enabled` to make each line compact and canonical. It never expands records, because that would break the JSONL format. |
+| **Format Document** on a `.jsonl` file | Off by default: Format Document does not change JSONL files. Turn on `jsonlNext.formatDocument.enabled` to make each line compact and canonical. It never expands records, because that would break the JSONL format. |
 
 ## Settings
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `betterJsonl.defaultView` | `formatted` | The first view: `formatted`, `grid` or `graph`. |
-| `betterJsonl.theme` | `vscode` | `vscode` (follow VS Code), `light`, `dark`, or `system` (follow the operating system). |
-| `betterJsonl.language` | `auto` | `auto` (follow the VS Code display language), `en`, or `zh-cn`. |
-| `betterJsonl.wordWrap` | `followEditor` | `followEditor` (use `editor.wordWrap`), `on`, or `off`. `Alt+Z` toggles it in the open view. |
-| `betterJsonl.jsonl.expandMode` | `focus` | `focus` or `all`. |
-| `betterJsonl.indent` | `2` | Spaces per indent level in the viewer and the record editor. |
-| `betterJsonl.graph.maxNodes` | `1500` | The graph stops adding nodes after this number. |
-| `betterJsonl.preview.followActiveEditor` | `true` | The preview switches to the JSON/JSONL editor that becomes active. |
-| `betterJsonl.syncSelection` | `true` | Sync the current line between the text editor and the view. |
-| `betterJsonl.expandLines.showReminder` | `true` | After Expand Selected Lines, remind that the file is not valid JSONL until compacted. |
-| `betterJsonl.formatDocument.enabled` | `false` | Let Format Document compact each line of a JSONL file. When off, Format Document does not change JSONL files. |
+| `jsonlNext.defaultView` | `formatted` | The first view: `formatted`, `grid` or `graph`. |
+| `jsonlNext.theme` | `vscode` | `vscode` (follow VS Code), `light`, `dark`, or `system` (follow the operating system). |
+| `jsonlNext.language` | `auto` | `auto` (follow the VS Code display language), `en`, or `zh-cn`. |
+| `jsonlNext.wordWrap` | `followEditor` | `followEditor` (use `editor.wordWrap`), `on`, or `off`. `Alt+Z` toggles it in the open view. |
+| `jsonlNext.jsonl.expandMode` | `focus` | `focus` or `all`. |
+| `jsonlNext.indent` | `2` | Spaces per indent level in the viewer and the record editor. |
+| `jsonlNext.graph.maxNodes` | `1500` | The graph stops adding nodes after this number. |
+| `jsonlNext.preview.followActiveEditor` | `true` | The preview switches to the JSON/JSONL editor that becomes active. |
+| `jsonlNext.syncSelection` | `true` | Sync the current line between the text editor and the view. |
+| `jsonlNext.expandLines.showReminder` | `true` | After Expand Selected Lines, remind that the file is not valid JSONL until compacted. |
+| `jsonlNext.formatDocument.enabled` | `false` | Let Format Document compact each line of a JSONL file. When off, Format Document does not change JSONL files. |
 
 ## Limits
 
@@ -173,7 +175,7 @@ npm run build        # dist/extension.js, dist/webview.js, dist/webview.css
 npm run test:unit    # unit and property tests (node --test)
 npm test             # unit tests, then all E2E tests
 npm run test:e2e     # VS Code host tests + packaged-VSIX UI checks + webview tests in Chrome → test-results/report.html
-npm run package      # dist-vsix/better-jsonl-<version>.vsix
+npm run package      # dist-vsix/jsonl-next-<version>.vsix
 npm run screenshots  # docs/screenshots/*.png, from the real webview in Chrome
 ```
 

@@ -1,11 +1,11 @@
 import * as vscode from 'vscode';
 import { ViewerSession, type SessionEnv } from './session';
 
-export const VIEWER_VIEW_TYPE = 'betterJsonl.viewer';
+export const VIEWER_VIEW_TYPE = 'jsonlNext.viewer';
 /** Compressed JSON and JSON Lines files (.jsonl.gz, .json.gz). VS Code has no text view for them. */
-export const COMPRESSED_VIEW_TYPE = 'betterJsonl.compressed';
+export const COMPRESSED_VIEW_TYPE = 'jsonlNext.compressed';
 
-/** "Open With… → Better JSONL". The text document stays the model, so save and undo work. */
+/** "Open With… → JSONL Next". The text document stays the model, so save and undo work. */
 export class ViewerEditorProvider implements vscode.CustomTextEditorProvider {
   constructor(
     private readonly env: SessionEnv,

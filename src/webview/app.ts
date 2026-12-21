@@ -236,7 +236,7 @@ const FIRST_SCAN_MS = 40;
  * One JSON value from this many bytes on is parsed from the bytes (parseJsonBytes): a
  * JavaScript string holds at most about 2^29 characters. The tests set a smaller value.
  */
-const BYTE_JSON_AT = (globalThis as { __betterJsonlByteJsonAt?: number }).__betterJsonlByteJsonAt ?? 2 ** 29 - 64;
+const BYTE_JSON_AT = (globalThis as { __jsonlNextByteJsonAt?: number }).__jsonlNextByteJsonAt ?? 2 ** 29 - 64;
 /** Text sent to the host in one piece of an export. */
 const EXPORT_PIECE = 2 * 1024 * 1024;
 /** A single JSON document above this size opens with its second level folded. */
@@ -3358,7 +3358,7 @@ export class App {
     this.overlays.reset();
     if (this.mutation.kind === 'record') this.mutation = { kind: 'idle' };
     this.root.innerHTML = `
-      <div class="toolbar" role="toolbar" aria-label="${t('Better JSONL toolbar')}"></div>
+      <div class="toolbar" role="toolbar" aria-label="${t('JSONL Next toolbar')}"></div>
       <div class="timeline-bar" hidden></div>
       <div class="banner" hidden role="status"></div>
       <div class="body"></div>

@@ -34,7 +34,7 @@ const ZH: Record<string, string> = {
   Grid: '表格',
   Graph: '图',
   'Loading…': '加载中…',
-  'Better JSONL toolbar': 'Better JSONL 工具栏',
+  'JSONL Next toolbar': 'JSONL Next 工具栏',
   View: '视图',
   'JSONL format mode': 'JSONL 格式化模式',
   'Only the current or selected lines are pretty-printed': '只展开当前行或选中的行',
@@ -149,8 +149,8 @@ const ZH: Record<string, string> = {
   selection: '选择',
   'Line {0} is not valid JSON: {1}': '第 {0} 行不是有效的 JSON：{1}',
   'Nothing to show for this line.': '这一行没有可显示的内容。',
-  'The graph stops at {0} nodes (setting betterJsonl.graph.maxNodes). Collapse nodes or pick a smaller record.':
-    '图最多显示 {0} 个节点（设置 betterJsonl.graph.maxNodes）。请折叠节点，或选择更小的记录。',
+  'The graph stops at {0} nodes (setting jsonlNext.graph.maxNodes). Collapse nodes or pick a smaller record.':
+    '图最多显示 {0} 个节点（设置 jsonlNext.graph.maxNodes）。请折叠节点，或选择更小的记录。',
   'Click a node to see its path and value.': '点击节点查看路径和值。',
   Node: '节点',
   PATH: '路径',
@@ -161,7 +161,7 @@ const ZH: Record<string, string> = {
   'Reveal in editor': '在编辑器中显示',
 
   // settings panel
-  'Better JSONL settings': 'Better JSONL 设置',
+  'JSONL Next settings': 'JSONL Next 设置',
   'Close settings': '关闭设置',
   'Saved to your VS Code settings.': '保存在 VS Code 设置中。',
   'Open in VS Code Settings': '在 VS Code 设置中打开',
@@ -199,22 +199,22 @@ const ZH: Record<string, string> = {
     '右键菜单和 VS Code 设置编辑器中的文字始终跟随 VS Code 的显示语言。',
 
   // extension host messages
-  'Better JSONL: copied to clipboard': 'Better JSONL：已复制到剪贴板',
-  'Better JSONL: saved {0}': 'Better JSONL：已保存 {0}',
+  'JSONL Next: copied to clipboard': 'JSONL Next：已复制到剪贴板',
+  'JSONL Next: saved {0}': 'JSONL Next：已保存 {0}',
   'No document.': '没有打开的文档。',
   'Line {0} changed after the edit started. Nothing was written.': '第 {0} 行在编辑期间被修改，未写入任何内容。',
   'VS Code rejected the edit.': 'VS Code 拒绝了这次编辑。',
   'SVG image': 'SVG 图片',
   'PNG image': 'PNG 图片',
   'Unknown setting: {0}': '未知的设置项：{0}',
-  'Better JSONL: expanded {0} record(s). The file is not valid JSON Lines until you compact it again.':
-    'Better JSONL：已展开 {0} 条记录。重新压缩之前，文件不是合法的 JSON Lines。',
+  'JSONL Next: expanded {0} record(s). The file is not valid JSON Lines until you compact it again.':
+    'JSONL Next：已展开 {0} 条记录。重新压缩之前，文件不是合法的 JSON Lines。',
   'Compact Lines': '压缩行',
   "Don't Show Again": '不再提示',
-  'Better JSONL: line {0} is not valid JSON ({1}). Nothing changed.': 'Better JSONL：第 {0} 行不是有效的 JSON（{1}）。未做任何修改。',
-  'Better JSONL: open a JSON or JSONL file first.': 'Better JSONL：请先打开一个 JSON 或 JSONL 文件。',
-  'Better JSONL: open a Better JSONL view first.': 'Better JSONL：请先打开一个 Better JSONL 视图。',
-  'Better JSONL could not read the file: {0}': 'Better JSONL 无法读取文件：{0}',
+  'JSONL Next: line {0} is not valid JSON ({1}). Nothing changed.': 'JSONL Next：第 {0} 行不是有效的 JSON（{1}）。未做任何修改。',
+  'JSONL Next: open a JSON or JSONL file first.': 'JSONL Next：请先打开一个 JSON 或 JSONL 文件。',
+  'JSONL Next: open a JSONL Next view first.': 'JSONL Next：请先打开一个 JSONL Next 视图。',
+  'JSONL Next could not read the file: {0}': 'JSONL Next 无法读取文件：{0}',
   'The file changed on disk.': '磁盘上的文件已变化。',
   'The file was deleted or moved. The view shows its last content.': '文件已被删除或移动。视图显示的是它最后的内容。',
   'Not a valid value for {0}: {1}': '{0} 的值无效：{1}',
@@ -235,8 +235,8 @@ const ZH: Record<string, string> = {
   'Result: {0}': '结果：{0}',
   'jq: reading modules {0}…': 'jq：正在读取模块 {0}…',
   Reload: '重新加载',
-  'Better JSONL opens compressed files named .json.gz, .jsonl.gz, .ndjson.gz or .jsonlines.gz.':
-    'Better JSONL 只打开名为 .json.gz、.jsonl.gz、.ndjson.gz 或 .jsonlines.gz 的压缩文件。',
+  'JSONL Next opens compressed files named .json.gz, .jsonl.gz, .ndjson.gz or .jsonlines.gz.':
+    'JSONL Next 只打开名为 .json.gz、.jsonl.gz、.ndjson.gz 或 .jsonlines.gz 的压缩文件。',
   'New lines were added to the file.': '文件末尾添加了新行。',
   'A record must stay on one line.': '一条记录必须保持在一行内。',
   'This file is read-only here: it is not on this computer.': '此文件在这里是只读的：它不在本机上。',
@@ -248,7 +248,7 @@ const ZH: Record<string, string> = {
   'The value is no longer in the document.': '文档里已经没有这个值了。',
   'Saved {0} rows to {1}.': '已将 {0} 行保存到 {1}。',
   'The export failed: {0}': '导出失败：{0}',
-  'Better JSONL: a compressed file has no text view.': 'Better JSONL：压缩文件没有文本视图。',
+  'JSONL Next: a compressed file has no text view.': 'JSONL Next：压缩文件没有文本视图。',
   'not valid JSON: {0}': '不是有效的 JSON：{0}',
   'This file cannot be shown as one JSON value ({0}).': '无法把此文件显示为一个 JSON 值（{0}）。',
   'The value is no longer in line {0}.': '第 {0} 行里已经没有这个值了。',
@@ -424,9 +424,9 @@ const ZH: Record<string, string> = {
   'No lines changed.': '没有任何行发生变化。',
   'Before': '修改前',
   'After': '修改后',
-  'Better JSONL: converted to JSON Lines ({0} records).': 'Better JSONL：已转换为 JSON Lines（{0} 条记录）。',
-  'Better JSONL: converted to JSON array ({0} items).': 'Better JSONL：已转换为 JSON 数组（{0} 个元素）。',
-  'Better JSONL: cannot convert invalid JSON ({0}).': 'Better JSONL：无法转换无效的 JSON（{0}）。',
+  'JSONL Next: converted to JSON Lines ({0} records).': 'JSONL Next：已转换为 JSON Lines（{0} 条记录）。',
+  'JSONL Next: converted to JSON array ({0} items).': 'JSONL Next：已转换为 JSON 数组（{0} 个元素）。',
+  'JSONL Next: cannot convert invalid JSON ({0}).': 'JSONL Next：无法转换无效的 JSON（{0}）。',
 
   // v0.9: Promoted nested columns, Pivot, Autocomplete, Chat Reader, Quality, File Diff, Waterfall, Go-to, Redact, TSV/SQL & Streams
   'Add as Grid column': '添加为表格列',
@@ -513,8 +513,8 @@ const ZH: Record<string, string> = {
   'TSV table': 'TSV 制表符表格',
   'SQL script': 'SQL 脚本',
   'Concatenated JSON stream ({0} records)': '多行拼接 JSON 流（共 {0} 条记录）',
-  'Better JSONL opens compressed files named .json.gz, .jsonl.gz, .ndjson.gz, .jsonlines.gz, .json.br, .jsonl.br, .ndjson.br or .jsonlines.br.':
-    'Better JSONL 支持打开扩展名为 .json.gz、.jsonl.gz、.ndjson.gz、.jsonlines.gz、.json.br、.jsonl.br、.ndjson.br 或 .jsonlines.br 的压缩文件。',
+  'JSONL Next opens compressed files named .json.gz, .jsonl.gz, .ndjson.gz, .jsonlines.gz, .json.br, .jsonl.br, .ndjson.br or .jsonlines.br.':
+    'JSONL Next 支持打开扩展名为 .json.gz、.jsonl.gz、.ndjson.gz、.jsonlines.gz、.json.br、.jsonl.br、.ndjson.br 或 .jsonlines.br 的压缩文件。',
   'File exceeds 50 MB comparison limit.': '文件超过 50 MB 跨文件对比上限。',
   '{0} groups · {1} records': '{0} 个分组 · 共 {1} 条记录',
   'Key / #': '主键 / 行号',
@@ -615,12 +615,12 @@ const ZH: Record<string, string> = {
   'Back to table': '返回差异表格',
   'Copy Eval JSONL': '复制评测结果 JSONL',
   Streaming: '流式大文件模式',
-  'Merge Open in Better JSONL': '在 Better JSONL 中合并打开',
+  'Merge Open in JSONL Next': '在 JSONL Next 中合并打开',
   'Go file': 'Go 文件',
   'Rust file': 'Rust 文件',
   'SQL file': 'SQL 文件',
   'Infer TypeScript, JSON Schema, Pydantic, Zod, Go, Rust, DuckDB or Polars':
     '根据记录推断 TypeScript、JSON Schema、Pydantic、Zod、Go、Rust、DuckDB 或 Polars 代码',
-  'Better JSONL opens compressed files named .json.gz, .jsonl.gz, .ndjson.gz, .jsonlines.gz, .json.br, .jsonl.br, .ndjson.br, .jsonlines.br, .json.zst, .jsonl.zst, .ndjson.zst or .jsonlines.zst.':
-    'Better JSONL 支持打开扩展名为 .gz、.br 或 .zst 的 JSON / JSON Lines 压缩文件。',
+  'JSONL Next opens compressed files named .json.gz, .jsonl.gz, .ndjson.gz, .jsonlines.gz, .json.br, .jsonl.br, .ndjson.br, .jsonlines.br, .json.zst, .jsonl.zst, .ndjson.zst or .jsonlines.zst.':
+    'JSONL Next 支持打开扩展名为 .gz、.br 或 .zst 的 JSON / JSON Lines 压缩文件。',
 };

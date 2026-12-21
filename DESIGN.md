@@ -1,4 +1,4 @@
-# Better JSONL — 设计方案
+# JSONL Next — 设计方案
 
 > 一份数据，三种视图：格式化（Formatted）、表格（Grid）、图（Graph）。
 > 文档语言：中文，按 ASD-STE100 规则书写（短句，一句一个意思，主动语态）。
@@ -14,9 +14,9 @@
 
 ### 1.1 需要指出的问题
 
-1. **作为参考的 "Better JSONL" 插件不存在。** Marketplace 和 GitHub 都查不到这个名字。你描述的交互（卡片 + 跟随光标）在 `ChaconneLuo.jsonl-lens`（"synchronized, formatted JSON cards"）和 `skyer.jsonl-preview`（"navigation and synchronization"）中存在。本方案按这个交互实现，并使用 Better JSONL 作为本插件的名字。
-2. **"当前行"需要原生编辑器。** 如果 Webview 完全替代文本编辑器，就没有光标。所以主入口是"侧边预览"（像 Markdown Preview）：左边原生编辑器，右边 Better JSONL 视图，双向同步。完整替代编辑器（Open With…）是第二入口。
-3. **JSONL 不能被"Format Document"展开成多行。** 展开会破坏 JSONL 格式。插件的目标是"格式化显示"，所以 JSONL 的 Format Document 默认不做任何修改。用户打开 `betterJsonl.formatDocument.enabled` 后，它只做"每行规范化为单行"。
+1. **作为参考的 "Better JSONL" 插件不存在。** Marketplace 和 GitHub 都查不到这个名字。你描述的交互（卡片 + 跟随光标）在 `ChaconneLuo.jsonl-lens`（"synchronized, formatted JSON cards"）和 `skyer.jsonl-preview`（"navigation and synchronization"）中存在。本方案按这个交互实现，并使用 JSONL Next 作为本插件的名字。
+2. **"当前行"需要原生编辑器。** 如果 Webview 完全替代文本编辑器，就没有光标。所以主入口是"侧边预览"（像 Markdown Preview）：左边原生编辑器，右边 JSONL Next 视图，双向同步。完整替代编辑器（Open With…）是第二入口。
+3. **JSONL 不能被"Format Document"展开成多行。** 展开会破坏 JSONL 格式。插件的目标是"格式化显示"，所以 JSONL 的 Format Document 默认不做任何修改。用户打开 `jsonlNext.formatDocument.enabled` 后，它只做"每行规范化为单行"。
 
 ## 2. 参考插件：借鉴什么
 
@@ -37,7 +37,7 @@
 | React Flow + elkjs | 不采用 | elkjs 约 1.4MB。手写树布局 + SVG 渲染 + 平移缩放。SVG 可以直接导出。 |
 | CustomTextEditorProvider | 采用，作为第二入口 | 主入口改为侧边预览。原因见 1.1 第 2 条。 |
 | DocumentFormattingEditProvider 给 .json | 不采用 | VS Code 内置 JSON 格式化器已经存在。重复注册会弹出"选择格式化器"。 |
-| DocumentFormattingEditProvider 给 .jsonl | 默认关闭，设置开启 | 默认不注册，Format Document 不改文件。开启 `betterJsonl.formatDocument.enabled` 后才注册：只做每行规范化（无损压缩为单行），不展开。 |
+| DocumentFormattingEditProvider 给 .jsonl | 默认关闭，设置开启 | 默认不注册，Format Document 不改文件。开启 `jsonlNext.formatDocument.enabled` 后才注册：只做每行规范化（无损压缩为单行），不展开。 |
 | Focus / Expand All 两种模式 | 采用 | 与 R3 一致。 |
 | 编辑后自动压缩回单行 | 采用 | 用无损压缩（只删字符串外的空白），不经过 `JSON.parse → stringify`，所以大整数和转义不变。 |
 | 行解析失败只标记该行 | 采用 | 见失效模式 F1。 |
@@ -48,8 +48,8 @@
 
 ## 4. 命名
 
-- **名字：Better JSONL。** 与工作目录同名。Marketplace 上没有同名插件。
-- 扩展 ID 是 `publisher.better-jsonl`。命令和设置的前缀是 `betterJsonl.`。
+- **名字：JSONL Next。** 1.1.0 及更早版本叫 Better JSONL。Marketplace 上没有同名插件。
+- 扩展 ID 是 `publisher.jsonl-next`。命令和设置的前缀是 `jsonlNext.`。
 - 图标：一个棱镜。三行 JSON 进入棱镜，变成三束彩色的光。这表示一份数据，三种视图。
 
 ## 5. 架构
@@ -109,12 +109,12 @@
 
 | 入口 | 方式 | 说明 |
 |------|------|------|
-| 侧边预览（主） | 右键菜单第一级 `Better JSONL: Open Preview to the Side`（编辑器内、标签页、资源管理器）、编辑器标题栏右上角的棱镜按钮、快捷键 `Cmd/Ctrl+K J` | 跟随活动的 JSON/JSONL 编辑器。与光标双向同步。 |
-| 完整视图 | 右键菜单第一级 `Better JSONL: Open Full View`（同上三处） | CustomTextEditor，`priority: option`。文件本身仍可保存/撤销。它也出现在 "Open With…" 列表里，但不依赖它。 |
+| 侧边预览（主） | 右键菜单第一级 `JSONL Next: Open Preview to the Side`（编辑器内、标签页、资源管理器）、编辑器标题栏右上角的棱镜按钮、快捷键 `Cmd/Ctrl+K J` | 跟随活动的 JSON/JSONL 编辑器。与光标双向同步。 |
+| 完整视图 | 右键菜单第一级 `JSONL Next: Open Full View`（同上三处） | CustomTextEditor，`priority: option`。文件本身仍可保存/撤销。它也出现在 "Open With…" 列表里，但不依赖它。 |
 | 大文件（超过 50MB） | 同上两个命令 | VS Code 不把这种文件的文本交给扩展。两个命令都打开一个独立面板（见 7.2）。每个大文件一个面板；再次执行命令时显示已有面板，不重新读取。 |
-| 原生编辑器命令 | 右键菜单第一级和命令面板：`Better JSONL: Expand Selected Lines`、`Better JSONL: Compact Lines`（JSON 和 JSONL 文件都有）；Format Document（jsonl） | 编辑场景使用。两个命令都处理所有选区。"展开后文件不是合法 JSONL"的提醒只在 JSONL 文件里出现。 |
+| 原生编辑器命令 | 右键菜单第一级和命令面板：`JSONL Next: Expand Selected Lines`、`JSONL Next: Compact Lines`（JSON 和 JSONL 文件都有）；Format Document（jsonl） | 编辑场景使用。两个命令都处理所有选区。"展开后文件不是合法 JSONL"的提醒只在 JSONL 文件里出现。 |
 
-菜单显示条件只用 `==` 和 `||`，不用正则（`=~`）。所有命令标题都以 `Better JSONL: ` 开头，在右键菜单里容易识别。
+菜单显示条件只用 `==` 和 `||`，不用正则（`=~`）。所有命令标题都以 `JSONL Next: ` 开头，在右键菜单里容易识别。
 
 标题栏按钮的两条规则（都已在真实 VS Code 中验证）：
 - 条件用 `resourceLangId` / `resourceExtname`。`editorLangId` 只在文本编辑器有焦点时对标题栏可见。
@@ -190,7 +190,7 @@
 - JSONL：显示当前记录。多选（≤10）时挂在虚拟根节点下；选中超过 10 行时状态栏写明只显示前 10 行。顶部有行选择器（◀ 行号 ▶）。
 - 平移（拖动或滚动）、缩放（`Cmd/Ctrl`+滚轮或按钮）、适应窗口、节点折叠、搜索高亮。
 - 点击节点 → 右侧检查器：JSONPath、类型、值、`Copy Path` / `Copy Value` / `Reveal in Editor`。
-- 节点数超过 `betterJsonl.graph.maxNodes`（默认 1500）时截断并提示。
+- 节点数超过 `jsonlNext.graph.maxNodes`（默认 1500）时截断并提示。
 - 导出 SVG / PNG（画布右上角按钮，经宿主保存对话框）。
 - 概览（右下角）：图有一部分在视图外时显示所有节点和当前视图的范围，点击或拖动移动视图。导出的是画面的一份副本：去掉折叠按钮、搜索标记和 `data-*` / `aria-*` / `tabindex` 属性，再用 `XMLSerializer` 序列化。原因：路径键含控制字符，写进文件会让 SVG 不是合法的 XML（PNG 也因此生成不了）。
 - 键盘：节点可以用 `Tab` 聚焦。`Enter` / 空格选中，`←` 折叠，`→` 展开；`+` / `-` / `0` 缩放和适应窗口。重绘后焦点回到同一个节点。
@@ -198,7 +198,7 @@
 ### 6.4 跟随、对比与导出
 
 - 跟随（JSONL，工具栏按钮）：新行到达时，当前行移到最后一条记录（不移动文本编辑器的光标）。文本文档靠文档更新，大文件靠 `append`（见 7.2）。状态随 `setState` 保存。
-- 对比：恰好选中两行时出现按钮。面板按字段列出差异（`diff.ts`：对象按键，数组按下标；类型变化算一处），最多 2000 处。"在差异编辑器中打开"把两条记录的格式化文本交给宿主，宿主通过 `better-jsonl-diff:` 内容提供器打开 `vscode.diff`。
+- 对比：恰好选中两行时出现按钮。面板按字段列出差异（`diff.ts`：对象按键，数组按下标；类型变化算一处），最多 2000 处。"在差异编辑器中打开"把两条记录的格式化文本交给宿主，宿主通过 `jsonl-next-diff:` 内容提供器打开 `vscode.diff`。
 - 导出：格式化视图导出全部行或搜索结果，表格导出当前行（搜索、列过滤、排序之后），也可以只导出选中的行。JSON Lines 写原始行；CSV 每个键一列，对象和数组写紧凑 JSON，带 UTF-8 字节序标记。网页视图每次发送约 2MB 文本，宿主写完一块再要下一块。
 
 ### 6.5 查询（jq 与 JSONPath）
@@ -221,7 +221,7 @@
 
 ### 6.7 界面语言（中文 / English）
 
-- 设置 `betterJsonl.language`：`auto`（跟随 VS Code 显示语言，zh-cn / zh-sg / zh-hans* 视为简体中文）/ `en` / `zh-cn`。设置面板里的"界面语言"一节写入这个设置，形式参考 Git Map。
+- 设置 `jsonlNext.language`：`auto`（跟随 VS Code 显示语言，zh-cn / zh-sg / zh-hans* 视为简体中文）/ `en` / `zh-cn`。设置面板里的"界面语言"一节写入这个设置，形式参考 Git Map。
 - 网页视图和宿主提示消息共用 `src/shared/i18n.ts`：代码里写英文原文，`t()` 按语言查中文字典，查不到时回退英文。切换语言时，网页视图重建工具栏、视图和设置面板，当前行、选中、视图和换行状态保持不变。
 - 右键菜单的命令名、VS Code 设置编辑器中的说明由 VS Code 自己绘制，只能跟随 VS Code 的显示语言。它们通过 `package.nls.json` / `package.nls.zh-cn.json` 翻译；测试检查两份文件的键完全一致。
 - JSON 解析错误的原文来自 JavaScript 引擎，保持英文；行号、列号部分已翻译。
@@ -250,7 +250,7 @@ VS Code 不把超过 50MB 的文件的文本交给扩展，也不给压缩文件
 
 - 宿主按块读文件，转成 UTF-8 后用 `postMessage` 发送 `Uint8Array`（约 4MB 一块）。上一块送达后再发下一块（背压）。只读到开始时的文件大小为止：之后新增的字节属于"追加"。
 - 编码：先看 UTF-16 字节序标记，再看该文件的 `files.encoding` 设置（`gbk`、`shiftjis`、`windows1252` 等，映射为 WHATWG 编码名）。宿主转码，网页视图只处理 UTF-8。
-- 压缩文件：`.jsonl.gz`、`.ndjson.gz`、`.jsonlines.gz`、`.json.gz` 用 `CustomReadonlyEditorProvider`（`betterJsonl.compressed`，`priority: default`）打开，宿主边解压边发送。进度按已读的压缩字节计算。
+- 压缩文件：`.jsonl.gz`、`.ndjson.gz`、`.jsonlines.gz`、`.json.gz` 用 `CustomReadonlyEditorProvider`（`jsonlNext.compressed`，`priority: default`）打开，宿主边解压边发送。进度按已读的压缩字节计算。
 - Webview 保留收到的字节，只建立"行起点"索引（每行一个数）。一行只在需要时用 `TextDecoder` 解码。折叠行的预览只解码开头的一小段。
 - JSONL：边加载边显示，第一块到达后就能滚动和选择。
 - 解析结果不全部保留：缓存最近的 4000 条记录；每条记录的种类（有效 / 无效 / 空行）用一个字节记录。
@@ -288,17 +288,17 @@ VS Code 不把超过 50MB 的文件的文本交给扩展，也不给压缩文件
 
 | 设置 | 默认 | 说明 |
 |------|------|------|
-| `betterJsonl.defaultView` | `formatted` | 打开时的视图 |
-| `betterJsonl.theme` | `vscode` | `vscode`（跟随 VS Code）/ `light` / `dark` / `system`（跟随操作系统） |
-| `betterJsonl.language` | `auto` | `auto`（跟随 VS Code 显示语言）/ `en` / `zh-cn` |
-| `betterJsonl.wordWrap` | `followEditor` | `followEditor`（跟随 `editor.wordWrap`）/ `on` / `off`。`Alt+Z` 在当前视图里临时切换。 |
-| `betterJsonl.jsonl.expandMode` | `focus` | `focus` / `all` |
-| `betterJsonl.indent` | `2` | 视图和单条编辑面板的缩进空格数。原生编辑器里的 `Expand Selected Lines` 不用它，而是用该编辑器自己的 Tab Size 和空格/Tab 设置。 |
-| `betterJsonl.graph.maxNodes` | `1500` | 图节点上限 |
-| `betterJsonl.preview.followActiveEditor` | `true` | 预览是否跟随活动编辑器切换文件 |
-| `betterJsonl.syncSelection` | `true` | 是否与原生编辑器双向同步选区 |
-| `betterJsonl.expandLines.showReminder` | `true` | `Expand Selected Lines` 之后是否提醒“文件暂时不是合法 JSONL”，并提供 `Compact Lines` 按钮。提醒里的 `Don't Show Again` 会把它设为 `false`。 |
-| `betterJsonl.formatDocument.enabled` | `false` | 是否让 Format Document 压缩 JSONL 的每一行。关闭时 Format Document 不改 JSONL 文件。 |
+| `jsonlNext.defaultView` | `formatted` | 打开时的视图 |
+| `jsonlNext.theme` | `vscode` | `vscode`（跟随 VS Code）/ `light` / `dark` / `system`（跟随操作系统） |
+| `jsonlNext.language` | `auto` | `auto`（跟随 VS Code 显示语言）/ `en` / `zh-cn` |
+| `jsonlNext.wordWrap` | `followEditor` | `followEditor`（跟随 `editor.wordWrap`）/ `on` / `off`。`Alt+Z` 在当前视图里临时切换。 |
+| `jsonlNext.jsonl.expandMode` | `focus` | `focus` / `all` |
+| `jsonlNext.indent` | `2` | 视图和单条编辑面板的缩进空格数。原生编辑器里的 `Expand Selected Lines` 不用它，而是用该编辑器自己的 Tab Size 和空格/Tab 设置。 |
+| `jsonlNext.graph.maxNodes` | `1500` | 图节点上限 |
+| `jsonlNext.preview.followActiveEditor` | `true` | 预览是否跟随活动编辑器切换文件 |
+| `jsonlNext.syncSelection` | `true` | 是否与原生编辑器双向同步选区 |
+| `jsonlNext.expandLines.showReminder` | `true` | `Expand Selected Lines` 之后是否提醒“文件暂时不是合法 JSONL”，并提供 `Compact Lines` 按钮。提醒里的 `Don't Show Again` 会把它设为 `false`。 |
+| `jsonlNext.formatDocument.enabled` | `false` | 是否让 Format Document 压缩 JSONL 的每一行。关闭时 Format Document 不改 JSONL 文件。 |
 
 ## 9. 失效模式清单（先写清单，再写代码）
 
@@ -340,7 +340,7 @@ VS Code 不把超过 50MB 的文件的文本交给扩展，也不给压缩文件
 ## 10. 测试方案
 
 1. **单元测试 / 属性测试**：`node --test`。还覆盖 jq / JSONPath、字节 JSON 解析（随机分块，与 `JSON.parse` 对比）、字段对比、CSV、值定位、大文件的行替换与追加。覆盖纯函数：`jsonText`（无损压缩和展开不改变任何 token，F3）、字节行存储（任意分块大小，F23）、惰性模型与更新时的记录对应（F11）、折叠规则、路径键（F21）。用固定种子的随机数据。`npm run test:unit`。
-2. **宿主 E2E**：`@vscode/test-electron` + mocha。打开夹具文件，执行命令，断言文档文本、会话状态、选区位置。覆盖 F1–F6、F11–F13、F15、F17–F19、F22。其中一条测试写出一个 52MB 的文件并走完整的分块流（环境变量 `BETTER_JSONL_BIG_MB` 可以把它调大，用来测量）。
+2. **宿主 E2E**：`@vscode/test-electron` + mocha。打开夹具文件，执行命令，断言文档文本、会话状态、选区位置。覆盖 F1–F6、F11–F13、F15、F17–F19、F22。其中一条测试写出一个 52MB 的文件并走完整的分块流（环境变量 `JSONL_NEXT_BIG_MB` 可以把它调大，用来测量）。
 3. **Webview E2E**：`playwright-core` + 本机 Chrome。加载测试页（模拟 `acquireVsCodeApi`），驱动三种视图，截图。覆盖 F1、F2、F4、F7–F11、F14–F16、F20、F21、F23。
 4. **平台**：CI 在 macOS、Linux 和 Windows 上跑单元测试、宿主 E2E 和 Webview E2E。打包和真实窗口里的 UI 检查只在 macOS 上跑。
 5. **产物**：`test-results/report.html`（截图 + 每条断言结果）和 `test-results/host-e2e.json`。可重复运行：`npm test`。

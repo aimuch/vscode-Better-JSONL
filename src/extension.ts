@@ -9,18 +9,18 @@ import { PREVIEW_VIEW_TYPE, PreviewManager, resolveTarget } from './preview';
 import { ViewerSession, type SessionEnv, type SessionStateSnapshot, type Target } from './session';
 import type { HostMessage } from './shared/protocol';
 
-export interface BetterJsonlApi {
+export interface JsonlNextApi {
   sessions(): ViewerSession[];
   preview(): ViewerSession | undefined;
   inspect(): SessionStateSnapshot[];
 }
 
-export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
+export function activate(context: vscode.ExtensionContext): JsonlNextApi {
   setLang(uiLanguage());
   const testMode = context.extensionMode === vscode.ExtensionMode.Test;
   setTestMode(testMode);
   // Two records side by side: the diff editor reads them from this content provider.
-  const DIFF_SCHEME = 'better-jsonl-diff';
+  const DIFF_SCHEME = 'jsonl-next-diff';
   const diffTexts = new Map<string, string>();
   context.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, { provideTextDocumentContent: (uri) => diffTexts.get(uri.path) ?? '' }),
@@ -39,7 +39,7 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
   const env: SessionEnv = { extensionUri: context.extensionUri, extensionId: context.extension.id, testMode, showDiff };
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('betterJsonl.language')) setLang(uiLanguage());
+      if (e.affectsConfiguration('jsonlNext.language')) setLang(uiLanguage());
     }),
   );
   const sessions = new Set<ViewerSession>();
@@ -70,7 +70,7 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
     }),
   );
 
-  // The JSONL formatter exists only while betterJsonl.formatDocument.enabled is on.
+  // The JSONL formatter exists only while jsonlNext.formatDocument.enabled is on.
   let formatter: vscode.Disposable | undefined;
   const syncFormatter = () => {
     if (formatDocumentEnabled() && !formatter) {
@@ -86,7 +86,7 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
   syncFormatter();
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('betterJsonl.formatDocument.enabled')) syncFormatter();
+      if (e.affectsConfiguration('jsonlNext.formatDocument.enabled')) syncFormatter();
     }),
     { dispose: () => formatter?.dispose() },
   );
@@ -97,7 +97,7 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
       if (uri instanceof vscode.Uri) {
         if (/\.(gz|br|zst)$/i.test(uri.path) && !isGzipPath(uri.path)) {
           void vscode.window.showWarningMessage(
-            t('Better JSONL opens compressed files named .json.gz, .jsonl.gz, .ndjson.gz, .jsonlines.gz, .json.br, .jsonl.br, .ndjson.br, .jsonlines.br, .json.zst, .jsonl.zst, .ndjson.zst or .jsonlines.zst.'),
+            t('JSONL Next opens compressed files named .json.gz, .jsonl.gz, .ndjson.gz, .jsonlines.gz, .json.br, .jsonl.br, .ndjson.br, .jsonlines.br, .json.zst, .jsonl.zst, .ndjson.zst or .jsonlines.zst.'),
           );
           return undefined;
         }
@@ -116,10 +116,10 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
         if (cur?.resource) return await resolveTarget(cur.resource);
       }
     } catch (e) {
-      void vscode.window.showErrorMessage(t('Better JSONL could not read the file: {0}', e instanceof Error ? e.message : String(e)));
+      void vscode.window.showErrorMessage(t('JSONL Next could not read the file: {0}', e instanceof Error ? e.message : String(e)));
       return undefined;
     }
-    void vscode.window.showWarningMessage(t('Better JSONL: open a JSON or JSONL file first.'));
+    void vscode.window.showWarningMessage(t('JSONL Next: open a JSON or JSONL file first.'));
     return undefined;
   };
 
@@ -131,21 +131,21 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
   const sendToActive = (msg: HostMessage) => {
     const s = activeSession();
     if (s) s.post(msg);
-    else void vscode.window.showInformationMessage(t('Better JSONL: open a Better JSONL view first.'));
+    else void vscode.window.showInformationMessage(t('JSONL Next: open a JSONL Next view first.'));
   };
 
   const reg = (id: string, fn: (...args: any[]) => unknown) =>
     context.subscriptions.push(vscode.commands.registerCommand(id, fn));
 
-  reg('betterJsonl.openPreviewToSide', async (uri?: vscode.Uri) => {
+  reg('jsonlNext.openPreviewToSide', async (uri?: vscode.Uri) => {
     const what = await target(uri);
     if (what) preview.show(what, true);
   });
-  reg('betterJsonl.openPreview', async (uri?: vscode.Uri) => {
+  reg('jsonlNext.openPreview', async (uri?: vscode.Uri) => {
     const what = await target(uri);
     if (what) preview.show(what, false);
   });
-  reg('betterJsonl.openInViewer', async (uri?: vscode.Uri) => {
+  reg('jsonlNext.openInViewer', async (uri?: vscode.Uri) => {
     const what = await target(uri);
     if (!what) return;
     // The custom editor needs a text document. A large file has none: it opens in its own panel.
@@ -153,31 +153,31 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
     else if (what.gzip) await vscode.commands.executeCommand('vscode.openWith', what.uri, COMPRESSED_VIEW_TYPE);
     else preview.show(what, false);
   });
-  reg('betterJsonl.openAsText', async () => {
+  reg('jsonlNext.openAsText', async () => {
     const s = activeSession();
     if (s) await s.openAsText();
   });
-  reg('betterJsonl.showFormatted', () => sendToActive({ type: 'setView', view: 'formatted' }));
-  reg('betterJsonl.showGrid', () => sendToActive({ type: 'setView', view: 'grid' }));
-  reg('betterJsonl.showGraph', () => sendToActive({ type: 'setView', view: 'graph' }));
-  reg('betterJsonl.toggleExpandMode', () => sendToActive({ type: 'toggleExpandMode' }));
-  reg('betterJsonl.toggleWordWrap', () => sendToActive({ type: 'toggleWrap' }));
-  reg('betterJsonl.expandLines', async () => {
+  reg('jsonlNext.showFormatted', () => sendToActive({ type: 'setView', view: 'formatted' }));
+  reg('jsonlNext.showGrid', () => sendToActive({ type: 'setView', view: 'grid' }));
+  reg('jsonlNext.showGraph', () => sendToActive({ type: 'setView', view: 'graph' }));
+  reg('jsonlNext.toggleExpandMode', () => sendToActive({ type: 'toggleExpandMode' }));
+  reg('jsonlNext.toggleWordWrap', () => sendToActive({ type: 'toggleWrap' }));
+  reg('jsonlNext.expandLines', async () => {
     const editor = vscode.window.activeTextEditor;
     if (editor) return expandLines(editor);
     return 0;
   });
-  reg('betterJsonl.compactLines', async () => {
+  reg('jsonlNext.compactLines', async () => {
     const editor = vscode.window.activeTextEditor;
     if (editor) return compactLines(editor);
     return false;
   });
-  reg('betterJsonl.convertFormat', async () => {
+  reg('jsonlNext.convertFormat', async () => {
     const editor = vscode.window.activeTextEditor;
     if (editor) return convertFormat(editor);
     return false;
   });
-  reg('betterJsonl.compareFiles', async (uri?: vscode.Uri) => {
+  reg('jsonlNext.compareFiles', async (uri?: vscode.Uri) => {
     let s = activeSession();
     if (!s) {
       const what = await target(undefined);
@@ -187,7 +187,7 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
     const other = uri instanceof vscode.Uri && s.resource?.toString() !== uri.toString() ? uri : undefined;
     await s.compareWithFile(other);
   });
-  reg('betterJsonl.mergeFiles', async (uri?: vscode.Uri, selectedUris?: vscode.Uri[]) => {
+  reg('jsonlNext.mergeFiles', async (uri?: vscode.Uri, selectedUris?: vscode.Uri[]) => {
     let uris: vscode.Uri[] = [];
     if (Array.isArray(selectedUris) && selectedUris.length >= 2) {
       uris = selectedUris.filter((u) => u instanceof vscode.Uri);
@@ -196,7 +196,7 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
     } else {
       const picked = await vscode.window.showOpenDialog({
         canSelectMany: true,
-        openLabel: t('Merge Open in Better JSONL'),
+        openLabel: t('Merge Open in JSONL Next'),
         filters: { 'JSON / JSON Lines': ['jsonl', 'ndjson', 'jsonlines', 'json', 'gz', 'br', 'zst'] },
       });
       if (picked && picked.length >= 1) uris = picked;
@@ -216,7 +216,7 @@ export function activate(context: vscode.ExtensionContext): BetterJsonlApi {
       track(session);
       return session;
     } catch (e) {
-      void vscode.window.showErrorMessage(t('Better JSONL could not read the file: {0}', e instanceof Error ? e.message : String(e)));
+      void vscode.window.showErrorMessage(t('JSONL Next could not read the file: {0}', e instanceof Error ? e.message : String(e)));
       return undefined;
     }
   });

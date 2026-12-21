@@ -1,4 +1,4 @@
-// Explicit, zero-dependency state machines for Better JSONL UI, query, lifecycle, mutation & I/O flows.
+// Explicit, zero-dependency state machines for JSONL Next UI, query, lifecycle, mutation & I/O flows.
 // Elevates UX (no stacked modals, focus return, no stuck drags), DX (typed transitions, no boolean soup),
 // and AX (deterministic DOM data-* attributes & RenderReport.machines snapshot).
 

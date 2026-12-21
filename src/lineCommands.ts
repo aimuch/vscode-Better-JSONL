@@ -74,7 +74,7 @@ export async function expandLines(editor: vscode.TextEditor): Promise<number> {
       }
     }
   });
-  const cfg = vscode.workspace.getConfiguration('betterJsonl');
+  const cfg = vscode.workspace.getConfiguration('jsonlNext');
   // In a JSON Lines file the expanded records break the format. In a .json file they do not.
   if (ok && count > 0 && isJsonlDocument(doc) && cfg.get('expandLines.showReminder', true)) {
     // Not awaited: the command must finish without waiting for the notification.
@@ -82,7 +82,7 @@ export async function expandLines(editor: vscode.TextEditor): Promise<number> {
     const never = t("Don't Show Again");
     void vscode.window
       .showInformationMessage(
-        t('Better JSONL: expanded {0} record(s). The file is not valid JSON Lines until you compact it again.', count),
+        t('JSONL Next: expanded {0} record(s). The file is not valid JSON Lines until you compact it again.', count),
         compact,
         never,
       )
@@ -121,7 +121,7 @@ export async function compactLines(editor: vscode.TextEditor): Promise<boolean> 
     const res = compactText(src, eol);
     if (!res.ok) {
       void vscode.window.showErrorMessage(
-        t('Better JSONL: line {0} is not valid JSON ({1}). Nothing changed.', range.start.line + res.line, res.message),
+        t('JSONL Next: line {0} is not valid JSON ({1}). Nothing changed.', range.start.line + res.line, res.message),
       );
       return false;
     }
@@ -170,7 +170,7 @@ export async function convertFormat(editor: vscode.TextEditor): Promise<boolean>
   const indent = editorIndent(editor);
   const res = convertJsonAndJsonl(src, indent, eol, isJsonlDocument(doc));
   if (!res.ok) {
-    void vscode.window.showErrorMessage(t('Better JSONL: cannot convert invalid JSON ({0}).', res.message));
+    void vscode.window.showErrorMessage(t('JSONL Next: cannot convert invalid JSON ({0}).', res.message));
     return false;
   }
   const full = new vscode.Range(0, 0, doc.lineCount - 1, doc.lineAt(Math.max(0, doc.lineCount - 1)).text.length);
@@ -179,8 +179,8 @@ export async function convertFormat(editor: vscode.TextEditor): Promise<boolean>
     await vscode.languages.setTextDocumentLanguage(doc, res.to === 'jsonl' ? 'jsonl' : 'json');
     vscode.window.setStatusBarMessage(
       res.to === 'jsonl'
-        ? t('Better JSONL: converted to JSON Lines ({0} records).', res.count)
-        : t('Better JSONL: converted to JSON array ({0} items).', res.count),
+        ? t('JSONL Next: converted to JSON Lines ({0} records).', res.count)
+        : t('JSONL Next: converted to JSON array ({0} items).', res.count),
       3000,
     );
   }

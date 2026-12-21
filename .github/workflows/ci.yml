@@ -150,7 +150,7 @@ jobs:
             gh release create "$tag" dist-vsix/*.vsix \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "Better JSONL $tag" \
+              --title "JSONL Next $tag" \
               --generate-notes \
               --latest
             echo "created=true" >> "$GITHUB_OUTPUT"
