@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — UI & interaction refresh
+## 1.1.0
 
 - **Design tokens**: one radius / focus-ring / shadow / motion scale for the whole webview, after shadcn/ui (component recipes) and Ingot UI (Loopo depth and soft status tones). Every color is still derived from `--vscode-*` variables, so all VS Code themes, the fixed Light / Dark palettes and High Contrast keep working; High Contrast drops shadows and tints and keeps borders.
 - **Icons**: the toolbar and panel icons are now the Ingot UI twotone set (24px grid, round caps). The second tone reads the existing `--ic-2` accent, or the icon color at half opacity.

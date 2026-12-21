@@ -2,7 +2,7 @@
   "name": "better-jsonl",
   "displayName": "Better JSONL",
   "description": "%description%",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "andy",
   "license": "MIT",
   "repository": {
