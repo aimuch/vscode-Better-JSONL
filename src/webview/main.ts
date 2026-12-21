@@ -1,3 +1,6 @@
 import { App } from './app';
+import { installTooltips } from './tooltip';
 
-new App(document.getElementById('app') as HTMLElement);
+const root = document.getElementById('app') as HTMLElement;
+new App(root);
+installTooltips(root);

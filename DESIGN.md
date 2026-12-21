@@ -216,6 +216,7 @@
 
 - 工具栏右侧的齿轮按钮打开右侧抽屉（结构参考 Git Map 的设置面板）：分段按钮、复选框，底部链接打开 VS Code 设置编辑器。
 - 面板的每次修改都发消息给宿主，宿主写入 VS Code 设置：工作区设置了这个值时写工作区，否则写用户设置。这样被修改的总是"正在生效的值"。缩进一栏显示 2、4 和正在使用的值（设置允许 1 到 8）。所有视图通过配置变更事件同步。宿主只接受白名单里的设置键，并按 `package.json` 里的取值范围校验值。
+- 视觉规范（v1.1）：圆角、焦点环、阴影、动效使用同一套 token（`style.css` 开头的 `--r-*`、`--ring`、`--shadow-*`、`--t*`、`--ease*`）。组件写法参照 shadcn/ui（Tabs、Button、Input、DropdownMenu、Command、Tooltip、Checkbox），层次与状态色参照 Ingot UI 的 Loopo 系统。token 的颜色全部由 `--vscode-*` 变量推导，所以下面的主题规则不变；高对比主题去掉阴影和底色，只保留边框。图标来自 Ingot UI（twotone，24px 网格），内联在 `icons.ts`，不增加运行时依赖。工具提示由 `tooltip.ts` 绘制：读取控件的 `title`，悬停期间暂时移走该属性，离开后放回。动效只用 `transform` / `opacity`，`prefers-reduced-motion` 时关闭。
 - 主题：`vscode` 时直接使用 VS Code 注入的 `--vscode-*` 变量；`light` / `dark` 时在 `body[data-theme]` 上用一整套固定配色（VS Code Light Modern / Dark Modern）覆盖这些变量；`system` 时按 `prefers-color-scheme` 选择 light 或 dark，并监听系统切换。VS Code 默认把 Electron 的 `nativeTheme.themeSource` 设为 `system`，所以它反映操作系统；如果用户设置了 `window.systemColorTheme`，则以它为准。
 
 ### 6.7 界面语言（中文 / English）

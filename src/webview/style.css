@@ -32,6 +32,63 @@ body {
   --ic-blue: #6cb6ff;
   --ic-coral: #f28b82;
   --ic-slate: #9ca6b8;
+
+  /* ---- Design tokens (v1.1) ----
+     Scale and recipes follow shadcn/ui (radius, ring, tabs, menus, command dialog); depth and
+     semantic tones follow the Ingot UI "Loopo" system (layered soft shadows, soft status fills).
+     Every color is still derived from the --vscode-* theme variables, so all themes keep working. */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 12px;
+  --surface: var(--vscode-editorWidget-background, var(--bg));
+  --track: color-mix(in srgb, var(--fg) 6%, var(--bg));
+  --seg-on: color-mix(in srgb, var(--fg) 12%, var(--bg));
+  --line-soft: color-mix(in srgb, var(--border) 65%, transparent);
+  --ghost: color-mix(in srgb, var(--fg) 8%, transparent);
+  --ghost-strong: color-mix(in srgb, var(--fg) 13%, transparent);
+  --primary: var(--vscode-button-background, var(--accent));
+  --primary-fg: var(--vscode-button-foreground, #fff);
+  --primary-soft: color-mix(in srgb, var(--primary) 16%, transparent);
+  --ring: color-mix(in srgb, var(--accent) 42%, transparent);
+  --ok: var(--vscode-testing-iconPassed, #3fb950);
+  --warn: var(--vscode-editorWarning-foreground, #cca700);
+  --info-soft: color-mix(in srgb, var(--accent) 9%, var(--bg));
+  --shadow-c: var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+  --shadow-xs: 0 1px 2px color-mix(in srgb, var(--shadow-c) 45%, transparent);
+  --shadow-sm: 0 1px 3px color-mix(in srgb, var(--shadow-c) 55%, transparent), 0 1px 2px -1px color-mix(in srgb, var(--shadow-c) 55%, transparent);
+  --shadow-md: 0 6px 16px -4px var(--shadow-c), 0 2px 4px -2px color-mix(in srgb, var(--shadow-c) 60%, transparent);
+  --shadow-lg: 0 18px 40px -12px var(--shadow-c), 0 4px 10px -4px color-mix(in srgb, var(--shadow-c) 55%, transparent);
+  --shine: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --scrim: rgba(0, 0, 0, 0.32);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --t-fast: 110ms;
+  --t: 170ms;
+  --t-slow: 260ms;
+}
+
+body.vscode-light,
+body.vscode-high-contrast-light,
+body[data-theme='light'] {
+  --track: color-mix(in srgb, var(--fg) 6%, var(--bg));
+  --seg-on: var(--bg);
+  --ghost: color-mix(in srgb, var(--fg) 6%, transparent);
+  --ghost-strong: color-mix(in srgb, var(--fg) 10%, transparent);
+  --shine: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --scrim: rgba(15, 18, 25, 0.16);
+}
+
+/* High contrast: depth comes from borders, not shadows or tints. */
+body.vscode-high-contrast,
+body.vscode-high-contrast-light {
+  --shadow-xs: none;
+  --shadow-sm: none;
+  --shadow-md: none;
+  --shadow-lg: none;
+  --shine: none;
+  --scrim: transparent;
 }
 
 body.vscode-dark,
@@ -140,6 +197,12 @@ body[data-theme='dark'] {
   --ic-blue: #6cb6ff;
   --ic-coral: #f28b82;
   --ic-slate: #9ca6b8;
+  --track: color-mix(in srgb, var(--fg) 6%, var(--bg));
+  --seg-on: color-mix(in srgb, var(--fg) 12%, var(--bg));
+  --ghost: color-mix(in srgb, var(--fg) 8%, transparent);
+  --ghost-strong: color-mix(in srgb, var(--fg) 13%, transparent);
+  --shine: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --scrim: rgba(0, 0, 0, 0.32);
 }
 
 /* Theme setting "Light" (VS Code Light Modern colors). */
@@ -290,21 +353,24 @@ button {
 
 .ic {
   flex-shrink: 0;
+  transition: color var(--t) var(--ease);
 }
 
+/* Twotone layer: the accent from --ic-2 when a control sets one, otherwise the same color, lighter. */
 .ic .ic-2 {
   stroke: var(--ic-2, currentColor);
+  stroke-opacity: var(--ic-2-op, 0.5);
 }
 
-.seg-btn[data-view='formatted']:not(.on) .ic {
+.seg-btn[data-view='formatted'] .ic {
   color: var(--ic-cyan);
 }
 
-.seg-btn[data-view='grid']:not(.on) .ic {
+.seg-btn[data-view='grid'] .ic {
   color: var(--ic-amber);
 }
 
-.seg-btn[data-view='graph']:not(.on) .ic {
+.seg-btn[data-view='graph'] .ic {
   color: var(--ic-violet);
 }
 
@@ -319,6 +385,7 @@ button {
 .xform-btn:not(.on) .ic {
   color: var(--ic-slate);
   --ic-2: var(--ic-mint);
+  --ic-2-op: 1;
 }
 
 .star-btn.on .ic {
@@ -329,6 +396,7 @@ button {
 .timeline-btn:not(.on) .ic {
   color: var(--ic-slate);
   --ic-2: var(--ic-cyan);
+  --ic-2-op: 1;
 }
 
 .bm-btn:not(.on) .ic {
@@ -338,26 +406,31 @@ button {
 .cols-btn:not(.on) .ic {
   color: var(--ic-slate);
   --ic-2: var(--ic-amber);
+  --ic-2-op: 1;
 }
 
 .schema-btn .ic {
   color: var(--ic-cyan);
   --ic-2: var(--ic-violet);
+  --ic-2-op: 1;
 }
 
 .wand-btn .ic {
   color: var(--ic-violet);
   --ic-2: var(--ic-amber);
+  --ic-2-op: 1;
 }
 
 .follow-btn:not(.on) .ic {
   color: var(--ic-slate);
   --ic-2: var(--ic-mint);
+  --ic-2-op: 1;
 }
 
 .compare-btn .ic {
   color: var(--ic-cyan);
   --ic-2: var(--ic-violet);
+  --ic-2-op: 1;
 }
 
 .export-btn .ic,
@@ -368,16 +441,19 @@ button {
 .wrap-btn:not(.on) .ic {
   color: var(--ic-slate);
   --ic-2: var(--ic-amber);
+  --ic-2-op: 1;
 }
 
 .open-text .ic {
   color: var(--ic-blue);
   --ic-2: var(--ic-coral);
+  --ic-2-op: 1;
 }
 
 .gear-btn .ic {
   color: var(--ic-violet);
   --ic-2: var(--ic-amber);
+  --ic-2-op: 1;
 }
 
 [hidden] {
@@ -391,19 +467,22 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line-soft);
   background: var(--bg);
   flex-shrink: 0;
+  position: relative;
+  z-index: 3;
 }
 
+/* Segmented control = shadcn Tabs: a muted track, the active item a raised pill. */
 .seg {
   display: flex;
   gap: 2px;
   padding: 2px;
-  border-radius: 6px;
-  background: var(--vscode-editorWidget-background, var(--ctl));
-  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--track);
+  border: 1px solid var(--line-soft);
 }
 
 .seg-btn {
@@ -411,28 +490,42 @@ button {
   align-items: center;
   gap: 6px;
   height: 24px;
-  padding: 0 9px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   background: transparent;
+  color: color-mix(in srgb, var(--fg) 72%, transparent);
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background-color var(--t) var(--ease),
+    color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
 }
 
 .seg-btn:hover {
-  background: var(--hover);
+  color: var(--fg);
+  background: var(--ghost);
 }
 
-.seg-btn.on {
-  background: var(--vscode-button-background);
-  color: var(--vscode-button-foreground);
-}
-
+.seg-btn.on,
 .seg-btn.sub.on {
-  background: var(--vscode-button-secondaryBackground, var(--sel));
-  color: var(--vscode-button-secondaryForeground, var(--fg));
+  background: var(--seg-on);
+  color: var(--fg);
+  box-shadow: var(--shadow-sm), 0 0 0 1px var(--line-soft);
 }
 
+.seg-btn:active:not(:disabled),
+.icon-btn:active:not(:disabled),
+.btn:active:not(:disabled),
+.rbtn:active,
+.vchip:active,
+.pill:active {
+  transform: scale(0.96);
+}
+
+/* Focus ring = shadcn: 1px ring color + a 3px soft halo. */
 .seg-btn:focus-visible,
 .icon-btn:focus-visible,
 .sopt-btn:focus-visible,
@@ -444,8 +537,22 @@ button {
 .pill:focus-visible,
 .gh:focus-visible,
 .rbtn:focus-visible,
-.status-act:focus-visible {
-  outline: 1px solid var(--accent);
+.status-act:focus-visible,
+.menu-item:focus-visible,
+.pal-item:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 0 3px var(--ring);
+}
+
+body.vscode-high-contrast .seg-btn:focus-visible,
+body.vscode-high-contrast-light .seg-btn:focus-visible,
+body.vscode-high-contrast .icon-btn:focus-visible,
+body.vscode-high-contrast-light .icon-btn:focus-visible,
+body.vscode-high-contrast .btn:focus-visible,
+body.vscode-high-contrast-light .btn:focus-visible {
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--accent));
   outline-offset: 1px;
 }
 
@@ -464,29 +571,47 @@ body.vscode-high-contrast-light .btn {
   border-color: var(--vscode-contrastBorder, var(--border));
 }
 
+/* Icon button = shadcn Button variant="ghost" size="icon-sm". */
 .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   background: transparent;
+  color: color-mix(in srgb, var(--fg) 82%, transparent);
   cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
 }
 
 .icon-btn:hover {
-  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+  background: var(--vscode-toolbar-hoverBackground, var(--ghost));
+  color: var(--fg);
 }
 
 .icon-btn.on {
-  background: var(--vscode-inputOption-activeBackground, var(--sel));
-  color: var(--vscode-inputOption-activeForeground, inherit);
-  outline: 1px solid var(--vscode-inputOption-activeBorder, transparent);
+  background: var(--primary-soft);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
+.icon-btn.on .ic {
+  color: var(--vscode-textLink-foreground, var(--accent));
+}
+
+body.vscode-high-contrast .icon-btn.on,
+body.vscode-high-contrast-light .icon-btn.on {
+  outline: 1px solid var(--vscode-inputOption-activeBorder, var(--accent));
+}
+
+/* Button = shadcn Button (secondary/outline + default). */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -494,11 +619,18 @@ body.vscode-high-contrast-light .btn {
   height: 26px;
   padding: 0 10px;
   border: 1px solid var(--vscode-button-border, var(--border));
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   background: var(--vscode-button-secondaryBackground, var(--ctl));
   color: var(--vscode-button-secondaryForeground, var(--fg));
+  font-weight: 500;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
 }
 
 .btn:hover {
@@ -506,38 +638,63 @@ body.vscode-high-contrast-light .btn {
 }
 
 .btn.primary {
-  background: var(--vscode-button-background);
-  color: var(--vscode-button-foreground);
+  background: var(--primary);
+  color: var(--primary-fg);
   border-color: transparent;
+  box-shadow: var(--shadow-sm), var(--shine);
 }
 
 .btn.primary:hover {
-  background: var(--vscode-button-hoverBackground);
+  background: var(--vscode-button-hoverBackground, var(--primary));
 }
 
+/* Keyboard hint = shadcn Kbd. */
+kbd,
 .btn kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  min-width: 17px;
+  padding: 0 4px;
+  border-radius: var(--r-xs);
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, currentColor 8%, transparent);
   font: inherit;
-  opacity: 0.75;
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  opacity: 0.85;
 }
 
+/* Search = shadcn Input with an inline icon and option toggles. */
 .search {
   display: flex;
   align-items: center;
   gap: 3px;
-  height: 28px;
-  padding: 0 4px 0 8px;
+  height: 30px;
+  padding: 0 4px 0 9px;
   flex: 1 1 360px;
   min-width: 360px;
   max-width: 660px;
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: 4px;
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
 }
 
 .search:focus-within {
   border-color: var(--accent);
+  box-shadow:
+    var(--shadow-xs),
+    0 0 0 3px var(--ring);
+}
+
+.search:focus-within > .ic {
+  color: var(--vscode-textLink-foreground, var(--accent));
 }
 
 .search input {
@@ -554,10 +711,21 @@ body.vscode-high-contrast-light .btn {
   color: var(--vscode-input-placeholderForeground);
 }
 
+.search input::-webkit-search-cancel-button {
+  cursor: pointer;
+}
+
 .search .count {
   white-space: nowrap;
-  font-size: 12px;
-  padding: 0 2px;
+  font-size: 11.5px;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.search .icon-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-xs);
 }
 
 .sopt-btn {
@@ -566,9 +734,9 @@ body.vscode-high-contrast-light .btn {
   justify-content: center;
   height: 20px;
   min-width: 22px;
-  padding: 0 3px;
+  padding: 0 4px;
   border: 0;
-  border-radius: 3px;
+  border-radius: var(--r-xs);
   background: transparent;
   color: var(--dim);
   font-family: var(--mono);
@@ -576,23 +744,31 @@ body.vscode-high-contrast-light .btn {
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
 }
 
 .sopt-btn:hover {
-  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+  background: var(--vscode-toolbar-hoverBackground, var(--ghost));
   color: var(--fg);
 }
 
 .sopt-btn.on {
-  background: var(--vscode-inputOption-activeBackground, var(--sel));
+  background: var(--primary-soft);
   color: var(--vscode-inputOption-activeForeground, var(--fg));
-  outline: 1px solid var(--vscode-inputOption-activeBorder, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+body.vscode-high-contrast .sopt-btn.on,
+body.vscode-high-contrast-light .sopt-btn.on {
+  outline: 1px solid var(--vscode-inputOption-activeBorder, var(--accent));
 }
 
 .tb-right {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   margin-left: auto;
   flex-wrap: wrap;
 }
@@ -601,11 +777,16 @@ body.vscode-high-contrast-light .btn {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 28px;
-  padding: 0 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--vscode-editorWidget-background, var(--ctl));
+  height: 30px;
+  padding: 0 3px 0 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-soft);
+  background: var(--track);
+}
+
+.linesel .icon-btn {
+  width: 22px;
+  height: 22px;
 }
 
 .line-input {
@@ -615,31 +796,49 @@ body.vscode-high-contrast-light .btn {
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: 3px;
+  border-radius: var(--r-xs);
   font: inherit;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
+}
+
+.line-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .stats {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   white-space: nowrap;
   font-size: 12px;
-  margin-right: 2px;
+  margin-right: 4px;
 }
 
+/* Badge = shadcn Badge (secondary / destructive, soft). */
 .badge {
-  padding: 1px 6px;
-  border-radius: 3px;
-  background: var(--vscode-badge-background);
-  color: var(--vscode-badge-foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-soft);
+  background: var(--track);
+  color: color-mix(in srgb, var(--fg) 85%, transparent);
   font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .badge.bad {
   background: var(--err-bg);
   color: var(--err);
-  border: 1px solid var(--err);
+  border-color: color-mix(in srgb, var(--err) 40%, transparent);
 }
 
 .chip {
@@ -647,20 +846,34 @@ body.vscode-high-contrast-light .btn {
   align-items: center;
   gap: 5px;
   height: 22px;
-  padding: 0 8px;
-  border-radius: 11px;
+  padding: 0 9px;
+  border-radius: 999px;
   cursor: pointer;
-  border: 1px solid var(--vscode-inputValidation-errorBorder, var(--err));
+  border: 1px solid color-mix(in srgb, var(--vscode-inputValidation-errorBorder, var(--err)) 55%, transparent);
   background: var(--err-bg);
   color: var(--err);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+
+.chip:hover {
+  background: color-mix(in srgb, var(--err) 22%, transparent);
 }
 
 .chip.proj-chip,
 .chip.tl-clear {
-  border-color: var(--accent);
-  background: var(--vscode-inputOption-activeBackground, var(--sel));
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--primary-soft);
   color: var(--fg);
   font-size: 11px;
+}
+
+.chip.proj-chip:hover,
+.chip.tl-clear:hover {
+  background: color-mix(in srgb, var(--primary) 24%, transparent);
 }
 
 .exportbar {
@@ -671,17 +884,21 @@ body.vscode-high-contrast-light .btn {
   gap: 4px;
 }
 
+/* Banner = shadcn Alert, inset under the toolbar. */
 .banner {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 6px 4px 12px;
+  margin: 8px 10px 0;
+  padding: 6px 6px 6px 12px;
   font-size: 12px;
-  background: var(--vscode-editorWidget-background, var(--chrome));
+  background: var(--info-soft);
   color: var(--fg);
-  border-left: 3px solid var(--vscode-editorInfo-foreground, var(--accent));
-  border-bottom: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-xs);
   flex-shrink: 0;
+  animation: bj-fade-down var(--t-slow) var(--ease-out);
 }
 
 .banner[hidden] {
@@ -691,14 +908,16 @@ body.vscode-high-contrast-light .btn {
 .banner > span {
   flex: 1;
   min-width: 0;
+  line-height: 1.45;
 }
 
 .banner .btn {
-  padding: 1px 10px;
+  padding: 0 10px;
 }
 
 .seg-btn:disabled,
-.btn:disabled {
+.btn:disabled,
+.icon-btn:disabled {
   opacity: 0.45;
   cursor: default;
 }
@@ -707,14 +926,16 @@ body.vscode-high-contrast-light .btn {
   display: flex;
   gap: 10px;
   align-items: center;
-  height: 22px;
+  height: 24px;
   padding: 0 10px;
-  font-size: 12px;
-  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--fg) 88%, transparent);
+  border-top: 1px solid var(--line-soft);
   background: var(--chrome);
   flex-shrink: 0;
   white-space: nowrap;
   overflow: hidden;
+  font-variant-numeric: tabular-nums;
 }
 
 .status-main {
@@ -738,24 +959,43 @@ body.vscode-high-contrast-light .btn {
 
 .status-act {
   flex-shrink: 0;
-  padding: 0 6px;
+  padding: 0 8px;
   height: 18px;
-  border: 1px solid var(--accent);
-  border-radius: 9px;
-  background: var(--vscode-inputOption-activeBackground, var(--sel));
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 999px;
+  background: var(--primary-soft);
   color: var(--fg);
   font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color var(--t-fast) var(--ease);
 }
 
 .status-act:hover {
-  background: var(--hover);
+  background: color-mix(in srgb, var(--primary) 26%, transparent);
 }
 
 .body {
   flex: 1 1 auto;
   min-height: 0;
   position: relative;
+}
+
+/* Modal scrim: dims the data while a dialog or the settings drawer is open (shadcn DialogOverlay).
+   It never takes pointer events, so clicks behind it behave exactly as before. */
+.body::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background: var(--scrim);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-slow) var(--ease);
+}
+
+#app[data-modal]:not([data-modal='none']) .body::after {
+  opacity: 1;
 }
 
 .view {
@@ -850,18 +1090,31 @@ mark {
 
 .row.act .gut {
   color: var(--vscode-editorLineNumber-activeForeground, var(--fg));
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .row.act.first {
-  box-shadow: inset 0 1px 0 var(--accent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .row.act.last {
-  box-shadow: inset 0 -1px 0 var(--accent);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .row.act.first.last {
-  box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--accent) 55%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+body.vscode-high-contrast .row.act.first,
+body.vscode-high-contrast-light .row.act.first {
+  box-shadow: inset 0 1px 0 var(--accent);
+}
+
+body.vscode-high-contrast .row.act.last,
+body.vscode-high-contrast-light .row.act.last {
+  box-shadow: inset 0 -1px 0 var(--accent);
 }
 
 .row.err {
@@ -903,12 +1156,16 @@ mark {
   color: inherit;
   font: inherit;
   cursor: pointer;
-  border-radius: 3px;
+  border-radius: var(--r-xs);
+  transition:
+    background-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease),
+    opacity var(--t-fast) var(--ease);
 }
 
 .fold:hover {
   color: var(--fg);
-  background: var(--hover);
+  background: var(--ghost-strong);
 }
 
 .row.collapsed .fold {
@@ -965,15 +1222,27 @@ body.vscode-high-contrast-light .row.err {
 .ph,
 .pill {
   margin: 0 2px;
-  padding: 0 5px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--ctl);
+  padding: 0 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-xs);
+  background: var(--track);
   color: var(--dim);
   font-family: var(--vscode-font-family);
   font-size: 11px;
+  font-weight: 500;
   line-height: 15px;
   cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+
+.ph:hover,
+.pill:hover {
+  color: var(--fg);
+  border-color: var(--border);
+  background: var(--ghost-strong);
 }
 
 .pill.unpack-btn {
@@ -987,7 +1256,8 @@ body.vscode-high-contrast-light .row.err {
 }
 
 .pill.on {
-  background: var(--vscode-inputOption-activeBackground, var(--sel));
+  background: var(--primary-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   color: var(--fg);
 }
 
@@ -1010,45 +1280,66 @@ body.vscode-high-contrast-light .row.err {
 .row.first.act .acts,
 .row.first:hover .acts {
   display: inline-flex;
+  animation: bj-fade var(--t) var(--ease);
 }
 
 .rbtn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: calc(var(--rh) - 4px);
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--vscode-editorWidget-background, var(--ctl));
+  height: calc(var(--rh) - 3px);
+  padding: 0 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
   font-size: 11px;
+  font-weight: 500;
   line-height: 1;
   cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
 }
 
 .rbtn:hover {
-  background: var(--hover);
+  background: color-mix(in srgb, var(--fg) 7%, var(--surface));
+  border-color: var(--border);
 }
 
 /* ---------- record editor & modals ---------- */
 
+/* Panels are bottom sheets (shadcn Sheet side="bottom" / Ingot overlay depth): they rise in over the
+   dimmed data, so the record you are working on stays in view above them. */
 .editpanel,
 .comparepanel,
 .modal-panel {
   position: absolute;
   left: 12px;
   right: 12px;
-  bottom: 30px;
+  bottom: 32px;
   z-index: 7;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-height: calc(100% - 44px);
-  padding: 10px 12px;
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  background: var(--vscode-editorWidget-background, var(--bg));
-  box-shadow: 0 4px 18px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+  gap: 10px;
+  max-height: calc(100% - 48px);
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg), var(--shine);
+  animation: bj-sheet-in var(--t-slow) var(--ease-out);
+  transform-origin: 50% 100%;
+}
+
+body.vscode-high-contrast .editpanel,
+body.vscode-high-contrast-light .editpanel,
+body.vscode-high-contrast .comparepanel,
+body.vscode-high-contrast-light .comparepanel,
+body.vscode-high-contrast .modal-panel,
+body.vscode-high-contrast-light .modal-panel {
+  border-color: var(--vscode-contrastActiveBorder, var(--accent));
 }
 
 .ep-head {
@@ -1062,7 +1353,9 @@ body.vscode-high-contrast-light .row.err {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.005em;
 }
 
 .ep-err {
@@ -1076,20 +1369,26 @@ body.vscode-high-contrast-light .row.err {
   min-height: 80px;
   height: min(320px, 42vh);
   resize: vertical;
-  padding: 8px;
+  padding: 10px 12px;
   font-family: var(--mono);
   font-size: var(--mono-size);
+  line-height: 1.5;
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: 4px;
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-xs);
   outline: none;
   tab-size: 2;
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
 }
 
-.editpanel textarea:focus ,
-.comparepanel textarea:focus  {
+.editpanel textarea:focus,
+.comparepanel textarea:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .ep-actions {
@@ -1122,9 +1421,11 @@ body.vscode-high-contrast-light .row.err {
   width: max(100%, var(--gw, 100%));
   background: var(--chrome);
   border-bottom: 1px solid var(--border);
+  box-shadow: 0 1px 0 var(--line-soft), var(--shadow-xs);
   font-family: var(--vscode-font-family);
   font-size: 12px;
   font-weight: 600;
+  color: color-mix(in srgb, var(--fg) 88%, transparent);
 }
 
 .gh {
@@ -1141,8 +1442,12 @@ body.vscode-high-contrast-light .row.err {
   white-space: nowrap;
 }
 
+.gh {
+  transition: background-color var(--t-fast) var(--ease);
+}
+
 .gh:hover {
-  background: var(--hover);
+  background: var(--ghost);
 }
 
 .gh.num {
@@ -1192,11 +1497,14 @@ body.vscode-high-contrast-light .row.err {
   margin-right: -2px;
   padding: 0;
   border: 0;
-  border-radius: 3px;
+  border-radius: var(--r-xs);
   background: transparent;
   color: var(--dim);
   cursor: pointer;
   opacity: 0;
+  transition:
+    opacity var(--t) var(--ease),
+    background-color var(--t-fast) var(--ease);
 }
 
 .gh:hover .gh-f,
@@ -1213,9 +1521,9 @@ body.vscode-high-contrast-light .row.err {
 }
 
 .gh-f.on {
-  background: var(--vscode-inputOption-activeBackground, var(--sel));
-  color: var(--vscode-inputOption-activeForeground, var(--fg));
-  outline: 1px solid var(--vscode-inputOption-activeBorder, transparent);
+  background: var(--primary-soft);
+  color: var(--vscode-textLink-foreground, var(--fg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .gfilter,
@@ -1228,14 +1536,22 @@ body.vscode-high-contrast-light .row.err {
   width: 288px;
   max-width: calc(100% - 8px);
   overflow-y: auto;
-  padding: 8px;
+  padding: 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--vscode-editorWidget-background, var(--bg));
+  border-radius: var(--r-lg);
+  background: var(--surface);
   color: var(--fg);
-  box-shadow: 0 4px 18px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+  box-shadow: var(--shadow-md), var(--shine);
   font-family: var(--vscode-font-family);
   font-size: 12px;
+  animation: bj-pop-in var(--t) var(--ease-out);
+  transform-origin: top center;
+}
+
+/* Only the value list gives up height when the popup is capped; headers, stats and buttons keep theirs. */
+.gfilter > :not(.gf-list),
+.col-picker > :not(.gf-list) {
+  flex-shrink: 0;
 }
 
 .gfilter[hidden],
@@ -1256,14 +1572,18 @@ body.vscode-high-contrast-light .row.err {
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   font-family: var(--mono);
   font-size: 11px;
   outline: none;
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
 }
 
 .gf-range input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .gf-hist {
@@ -1279,8 +1599,13 @@ body.vscode-high-contrast-light .row.err {
 .gf-hbar {
   flex: 1 1 0;
   min-width: 4px;
-  background: color-mix(in srgb, var(--ic-cyan) 70%, transparent);
-  border-radius: 2px 2px 0 0;
+  background: linear-gradient(180deg, var(--ic-cyan), color-mix(in srgb, var(--ic-cyan) 55%, transparent));
+  border-radius: 3px 3px 1px 1px;
+  transition: opacity var(--t-fast) var(--ease);
+}
+
+.gf-hbar:hover {
+  opacity: 0.75;
 }
 
 .cp-row {
@@ -1288,10 +1613,11 @@ body.vscode-high-contrast-light .row.err {
   align-items: center;
   gap: 2px;
   padding: 2px 6px;
+  border-radius: var(--r-sm);
 }
 
 .cp-row:hover {
-  background: var(--hover);
+  background: var(--ghost);
 }
 
 .cp-lbl {
@@ -1304,10 +1630,7 @@ body.vscode-high-contrast-light .row.err {
 }
 
 .cp-lbl input {
-  width: 14px;
-  height: 14px;
   margin: 0;
-  accent-color: var(--vscode-button-background, var(--accent));
 }
 
 .cp-act {
@@ -1349,9 +1672,9 @@ body.vscode-high-contrast-light .row.err {
   flex: 1 1 auto;
   min-height: 60px;
   overflow: auto;
-  padding: 2px 0;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  padding: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
   background: var(--bg);
 }
 
@@ -1359,21 +1682,19 @@ body.vscode-high-contrast-light .row.err {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 2px 8px;
+  padding: 3px 7px;
+  border-radius: var(--r-xs);
   cursor: pointer;
   white-space: nowrap;
 }
 
 .gf-item:hover {
-  background: var(--hover);
+  background: var(--ghost);
 }
 
 .gf-item input {
   flex-shrink: 0;
-  width: 14px;
-  height: 14px;
   margin: 0;
-  accent-color: var(--vscode-button-background, var(--accent));
 }
 
 .gf-all {
@@ -1429,7 +1750,23 @@ body.vscode-high-contrast-light .row.err {
   z-index: 1;
 }
 
-.rz:hover {
+.rz::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 3px;
+  width: 1px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color var(--t-fast) var(--ease), top var(--t-fast) var(--ease), bottom var(--t-fast) var(--ease);
+}
+
+.rz:hover::after {
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 3px;
   background: var(--accent);
 }
 
@@ -1447,7 +1784,7 @@ body.vscode-high-contrast-light .row.err {
 }
 
 .grow {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line-soft);
   cursor: default;
 }
 
@@ -1461,6 +1798,7 @@ body.vscode-high-contrast-light .row.err {
 
 .grow.act > .gcells {
   box-shadow: inset 2px 0 0 var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 
 .grow.err > .gcells {
@@ -1557,19 +1895,28 @@ body.vscode-high-contrast-light .grow.err > .gcells {
   align-items: center;
   gap: 3px;
   height: calc(var(--rh) - 3px);
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--ctl);
+  padding: 0 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
+  background: var(--track);
   color: var(--tok-key);
   font-family: var(--mono);
   font-size: 12px;
   cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+}
+
+.vchip:hover {
+  border-color: var(--border);
+  background: var(--ghost-strong);
 }
 
 .vchip.open {
-  border-color: var(--accent);
-  background: var(--sel);
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  background: var(--primary-soft);
 }
 
 .gdetail {
@@ -1577,13 +1924,15 @@ body.vscode-high-contrast-light .grow.err > .gcells {
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 12px 10px 0;
-  background: var(--vscode-editorWidget-background, var(--sel));
+  padding: 10px 12px 12px 0;
+  background: var(--track);
   border-top: 1px dashed var(--border);
+  box-shadow: inset 0 6px 8px -8px var(--shadow-c);
+  animation: bj-fade var(--t) var(--ease);
 }
 
 .gsub {
-  padding-left: 8px;
+  padding-left: 10px;
   border-left: 2px solid var(--accent);
 }
 
@@ -1596,15 +1945,21 @@ body.vscode-high-contrast-light .grow.err > .gcells {
 }
 
 .ng {
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  overflow: hidden;
   background: var(--bg);
   font-size: 12px;
+  box-shadow: var(--shadow-xs);
 }
 
 .ng th,
 .ng td {
-  border: 1px solid var(--border);
+  border: 0;
+  border-right: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
   padding: 3px 8px;
   text-align: left;
   vertical-align: top;
@@ -1618,6 +1973,14 @@ body.vscode-high-contrast-light .grow.err > .gcells {
   background: var(--chrome);
   font-family: var(--vscode-font-family);
   font-weight: 600;
+}
+
+.ng tr > :last-child {
+  border-right: 0;
+}
+
+.ng tr:last-child > * {
+  border-bottom: 0;
 }
 
 .ng td > .ng {
@@ -1692,9 +2055,10 @@ body.vscode-high-contrast-light .grow.err > .gcells {
 }
 
 .gn-bg {
-  fill: var(--vscode-editorWidget-background, var(--bg));
+  fill: var(--surface);
   stroke: var(--border);
   stroke-width: 1;
+  transition: stroke var(--t-fast) var(--ease);
 }
 
 .gn {
@@ -1702,12 +2066,22 @@ body.vscode-high-contrast-light .grow.err > .gcells {
 }
 
 .gn:hover .gn-bg {
-  stroke: var(--dim);
+  stroke: color-mix(in srgb, var(--fg) 45%, var(--border));
 }
 
 .gn.sel .gn-bg {
   stroke: var(--accent);
   stroke-width: 2;
+}
+
+/* One glow on the selected node only: cheap even with thousands of nodes. */
+.gn.sel {
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 45%, transparent));
+}
+
+body.vscode-high-contrast .gn.sel,
+body.vscode-high-contrast-light .gn.sel {
+  filter: none;
 }
 
 .gn:focus,
@@ -1775,17 +2149,19 @@ body.vscode-high-contrast-light .grow.err > .gcells {
 
 .gnote {
   position: absolute;
-  top: 10px;
+  top: 12px;
   left: 50%;
   transform: translateX(-50%);
   max-width: 80%;
   padding: 6px 12px;
-  border-radius: 4px;
+  border-radius: 999px;
   font-size: 12px;
-  background: var(--vscode-editorWidget-background);
-  border: 1px solid var(--vscode-editorWarning-foreground, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border));
+  box-shadow: var(--shadow-sm);
 }
 
+/* Floating canvas controls: frosted cards (Ingot overlay depth). */
 .zoombar {
   position: absolute;
   left: 12px;
@@ -1795,14 +2171,18 @@ body.vscode-high-contrast-light .grow.err > .gcells {
   gap: 2px;
   padding: 3px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--vscode-editorWidget-background, var(--bg));
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: blur(10px) saturate(1.2);
+  box-shadow: var(--shadow-md);
 }
 
 .zlabel {
-  min-width: 42px;
+  min-width: 44px;
   text-align: center;
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .inspector {
@@ -1810,9 +2190,9 @@ body.vscode-high-contrast-light .grow.err > .gcells {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px 14px;
-  border-left: 1px solid var(--border);
+  gap: 14px;
+  padding: 14px 14px;
+  border-left: 1px solid var(--line-soft);
   background: var(--chrome);
   overflow: hidden;
 }
@@ -1830,8 +2210,8 @@ body.vscode-high-contrast-light .grow.err > .gcells {
 
 .insp-dec {
   padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
   background: var(--bg);
   font-size: 11px;
   line-height: 1.5;
@@ -1839,6 +2219,7 @@ body.vscode-high-contrast-light .grow.err > .gcells {
 }
 
 .insp-title {
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -1854,9 +2235,10 @@ body.vscode-high-contrast-light .grow.err > .gcells {
 }
 
 .insp-label {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--dim);
 }
 
@@ -1865,8 +2247,8 @@ body.vscode-high-contrast-light .grow.err > .gcells {
   align-items: center;
   gap: 6px;
   padding: 3px 4px 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
   background: var(--bg);
   font-size: 12px;
   word-break: break-all;
@@ -1879,10 +2261,10 @@ body.vscode-high-contrast-light .grow.err > .gcells {
 .insp-val {
   flex: 1 1 auto;
   margin: 0;
-  padding: 8px;
+  padding: 8px 10px;
   overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
   background: var(--bg);
   font-size: 12px;
   line-height: 18px;
@@ -1919,9 +2301,10 @@ body.vscode-high-contrast-light .grow.err > .gcells {
     z-index: 6;
     width: auto;
     max-height: 55%;
-    border: 1px solid var(--accent);
-    border-radius: 6px;
-    box-shadow: 0 4px 18px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+    border: 1px solid var(--border);
+    border-radius: var(--r-xl);
+    box-shadow: var(--shadow-lg);
+    animation: bj-sheet-in var(--t-slow) var(--ease-out);
   }
   .inspector.has-sel .insp-close {
     display: inline-flex;
@@ -1970,8 +2353,8 @@ body.wrap .row .acts {
   top: 1px;
   right: 6px;
   padding: 0 2px 0 6px;
-  border-radius: 4px;
-  background: var(--vscode-editorWidget-background, var(--bg));
+  border-radius: var(--r-sm);
+  background: var(--surface);
 }
 
 body.wrap .grid .gcells {
@@ -2018,13 +2401,15 @@ body.wrap .insp-val {
   background: var(--vscode-sideBar-background, var(--vscode-editorWidget-background, var(--bg)));
   color: var(--fg);
   border-left: 1px solid var(--border);
-  box-shadow: -8px 0 24px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+  box-shadow: -18px 0 40px -12px var(--shadow-c);
   font-family: var(--vscode-font-family, system-ui, sans-serif);
   font-size: 13px;
   line-height: 1.4;
   transform: translateX(calc(100% + 32px));
   visibility: hidden;
-  transition: transform 0.2s ease, visibility 0.2s;
+  transition:
+    transform var(--t-slow) var(--ease-out),
+    visibility var(--t-slow);
 }
 
 .settings.active {
@@ -2044,6 +2429,7 @@ body.wrap .insp-val {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   line-height: 28px;
 }
 
@@ -2058,23 +2444,30 @@ body.wrap .insp-val {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 22px;
-  padding: 18px 20px 20px;
+  gap: 14px;
+  padding: 16px 16px 20px;
   overflow-y: auto;
 }
 
+/* Each section is a card (shadcn Card / Ingot soft hairline card). */
 .settings-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-xl);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  box-shadow: var(--shadow-xs);
 }
 
 .settings-section h3 {
   margin: 0;
   color: var(--dim);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
 }
 
 .settings-row {
@@ -2120,13 +2513,18 @@ body.wrap .insp-val {
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   font: inherit;
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
 }
 
 .settings-num:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .settings-check {
@@ -2137,10 +2535,7 @@ body.wrap .insp-val {
 }
 
 .settings-check input {
-  margin: 2px 0 0;
-  width: 16px;
-  height: 16px;
-  accent-color: var(--vscode-button-background, var(--accent));
+  margin: 1px 0 0;
   flex-shrink: 0;
 }
 
@@ -2181,6 +2576,8 @@ body.wrap .insp-val {
   box-sizing: border-box;
   padding: 0 6px;
   border: 1px solid var(--accent);
+  border-radius: var(--r-xs);
+  box-shadow: 0 0 0 3px var(--ring), var(--shadow-md);
   background: var(--ctl);
   color: var(--fg);
   font-family: var(--mono);
@@ -2205,9 +2602,11 @@ body.wrap .insp-val {
   overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--vscode-editorWidget-background, var(--ctl));
-  box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md), var(--shine);
+  animation: bj-pop-in var(--t) var(--ease-out);
+  transform-origin: top right;
 }
 
 .menu[hidden],
@@ -2217,17 +2616,18 @@ body.wrap .insp-val {
 }
 
 .menu-head {
-  padding: 6px 10px 2px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
+  padding: 7px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--dim);
 }
 
 .menu-sep {
   height: 1px;
-  margin: 3px 4px;
-  background: var(--border);
+  margin: 4px -4px;
+  background: var(--line-soft);
 }
 
 .hist-row {
@@ -2245,9 +2645,13 @@ body.wrap .insp-val {
 }
 
 .menu-item {
-  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 8px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--fg);
   font: inherit;
@@ -2256,12 +2660,19 @@ body.wrap .insp-val {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: background-color var(--t-fast) var(--ease);
 }
 
 .menu-item:hover,
 .menu-item:focus-visible {
-  background: var(--hover);
+  background: var(--vscode-list-hoverBackground, var(--ghost));
+  box-shadow: none;
   outline: none;
+}
+
+.menu-item:focus-visible {
+  background: var(--vscode-list-activeSelectionBackground, var(--ghost-strong));
+  color: var(--vscode-list-activeSelectionForeground, var(--fg));
 }
 
 body.vscode-high-contrast .menu-item:focus-visible,
@@ -2284,8 +2695,8 @@ body.vscode-high-contrast-light .menu-item:focus-visible {
 
 .cmp th,
 .cmp td {
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--border);
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line-soft);
   text-align: left;
   vertical-align: top;
   overflow-wrap: anywhere;
@@ -2295,8 +2706,12 @@ body.vscode-high-contrast-light .menu-item:focus-visible {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--vscode-editorWidget-background, var(--chrome));
+  background: var(--surface);
+  color: var(--dim);
+  font-size: 11px;
   font-weight: 600;
+  letter-spacing: 0.03em;
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 
 .cmp-added td:nth-child(3),
@@ -2324,9 +2739,11 @@ body.vscode-high-contrast-light .menu-item:focus-visible {
   width: 180px;
   height: 120px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--vscode-editorWidget-background, var(--ctl));
-  box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.25));
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: blur(10px) saturate(1.2);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
   cursor: crosshair;
   touch-action: none;
 }
@@ -2364,8 +2781,8 @@ body.vscode-high-contrast-light .menu-item:focus-visible {
   align-items: flex-end;
   gap: 2px;
   padding: 2px 4px 0;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-sm);
   background: var(--bg);
   cursor: crosshair;
 }
@@ -2380,8 +2797,9 @@ body.vscode-high-contrast-light .menu-item:focus-visible {
 
 .tl-bar {
   width: 100%;
-  background: color-mix(in srgb, var(--ic-cyan) 75%, transparent);
-  border-radius: 1px 1px 0 0;
+  background: linear-gradient(180deg, var(--ic-cyan), color-mix(in srgb, var(--ic-cyan) 55%, transparent));
+  border-radius: 2px 2px 0 0;
+  transition: opacity var(--t) var(--ease);
 }
 
 .tl-slot.out .tl-bar {
@@ -2417,8 +2835,8 @@ body.vscode-high-contrast-light .menu-item:focus-visible {
   margin: 0;
   padding: 10px 12px;
   overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
   background: var(--bg);
   font-size: 12px;
   line-height: 1.55;
@@ -2507,9 +2925,10 @@ body.vscode-high-contrast-light .menu-item:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-xs);
   background: var(--chrome);
 }
 
@@ -2552,13 +2971,18 @@ body.vscode-high-contrast-light .menu-item:focus-visible {
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   font-size: 12px;
   outline: none;
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
 }
 
 .batch-expr:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .batch-scope {
@@ -2611,16 +3035,19 @@ body.vscode-high-contrast-light .chat-turn {
 .pivot-btn .ic {
   color: var(--ic-mint);
   --ic-2: var(--ic-cyan);
+  --ic-2-op: 1;
 }
 
 .quality-btn .ic {
   color: var(--ic-mint);
   --ic-2: var(--ic-amber);
+  --ic-2-op: 1;
 }
 
 .filediff-btn .ic {
   color: var(--ic-blue);
   --ic-2: var(--ic-violet);
+  --ic-2-op: 1;
 }
 
 .pill.chat-btn {
@@ -2642,14 +3069,18 @@ body.vscode-high-contrast-light .chat-turn {
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   font-family: var(--mono);
   font-size: 11px;
   outline: none;
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
 }
 
 .cp-add input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .cp-add .btn {
@@ -2661,23 +3092,20 @@ body.vscode-high-contrast-light .chat-turn {
 .menu-opt {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border-radius: 4px;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
   font-size: 12px;
   cursor: pointer;
   user-select: none;
 }
 
 .menu-opt:hover {
-  background: var(--hover);
+  background: var(--vscode-list-hoverBackground, var(--ghost));
 }
 
 .menu-opt input {
-  width: 14px;
-  height: 14px;
   margin: 0;
-  accent-color: var(--vscode-button-background, var(--accent));
 }
 
 .ac-menu {
@@ -2717,17 +3145,18 @@ body.vscode-high-contrast-light .ac-item.on {
 .goto-box {
   position: absolute;
   left: 50%;
-  top: 42px;
+  top: 46px;
   transform: translateX(-50%);
   z-index: 16;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px;
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  background: var(--vscode-editorWidget-background, var(--bg));
-  box-shadow: 0 4px 18px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg), var(--shine);
+  animation: bj-pop-in-x var(--t) var(--ease-out);
 }
 
 .goto-box[hidden] {
@@ -2742,13 +3171,17 @@ body.vscode-high-contrast-light .ac-item.on {
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   font-size: 12px;
   outline: none;
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
 }
 
 .goto-in:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .chat-reader {
@@ -2771,10 +3204,10 @@ body.vscode-high-contrast-light .ac-item.on {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
   border-left-width: 3px;
-  border-radius: 5px;
+  border-radius: var(--r-md);
   background: var(--chrome);
 }
 
@@ -2869,13 +3302,18 @@ body.vscode-high-contrast-light .ac-item.on {
   background: var(--vscode-dropdown-background, var(--vscode-input-background));
   color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
   border: 1px solid var(--vscode-dropdown-border, var(--border));
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   font: inherit;
   outline: none;
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
 }
 
 .piv-ctl select:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .piv-row {
@@ -2902,16 +3340,19 @@ body.vscode-high-contrast-light .ac-item.on {
 .piv-bar-wrap {
   flex: 1 1 60px;
   height: 8px;
-  border-radius: 4px;
-  background: var(--ctl);
+  border-radius: 999px;
+  background: var(--track);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
   overflow: hidden;
 }
 
 .piv-bar {
   display: block;
   height: 100%;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--ic-cyan) 78%, transparent);
+  border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--ic-cyan) 60%, transparent), var(--ic-cyan));
+  animation: bj-grow-x var(--t-slow) var(--ease-out);
+  transform-origin: left center;
 }
 
 .qual-card {
@@ -2959,9 +3400,9 @@ body.vscode-high-contrast-light .ac-item.on {
 .wf-track {
   position: relative;
   height: 12px;
-  border-radius: 3px;
-  background: var(--ctl);
-  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--track);
+  border: 1px solid var(--line-soft);
   overflow: hidden;
 }
 
@@ -2969,8 +3410,8 @@ body.vscode-high-contrast-light .ac-item.on {
   position: absolute;
   top: 1px;
   bottom: 1px;
-  border-radius: 2px;
-  background: var(--ic-cyan);
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--ic-cyan), color-mix(in srgb, var(--ic-cyan) 70%, var(--ic-blue)));
 }
 
 .wf-bar.err {
@@ -3124,29 +3565,70 @@ body.vscode-high-contrast-light .ac-item.on {
   background: var(--hover);
 }
 
-.palette-panel {
-  max-width: 560px;
+/* Command palette = shadcn Command inside a Dialog: centered near the top, grouped list, kbd hints. */
+.modal-panel.palette-panel {
+  top: 10%;
+  bottom: auto;
+  left: 50%;
+  right: auto;
+  width: min(600px, calc(100% - 32px));
+  max-height: min(480px, 78%);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  transform: translateX(-50%);
+  transform-origin: 50% 0;
+  animation: bj-cmd-in var(--t-slow) var(--ease-out);
 }
 
 .pal-head {
-  padding: 10px 12px 6px;
-  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.pal-head > .ic {
+  color: var(--dim);
 }
 
 .pal-input {
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: 5px;
-  border: 1px solid var(--border);
-  background: var(--bg);
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 46px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
   color: var(--fg);
-  font-size: 13px;
+  font: inherit;
+  font-size: 14px;
+}
+
+.pal-input::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--dim));
+}
+
+.pal-input::-webkit-search-cancel-button {
+  display: none;
 }
 
 .pal-list {
-  max-height: 360px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
-  padding: 6px;
+  padding: 4px 6px 6px;
+  scroll-padding: 32px 0 6px;
+}
+
+.pal-group {
+  padding: 8px 8px 4px;
+  color: var(--dim);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .pal-item {
@@ -3154,33 +3636,88 @@ body.vscode-high-contrast-light .ac-item.on {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 10px;
+  min-height: 32px;
+  padding: 5px 8px;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--fg);
   text-align: left;
   cursor: pointer;
-  font-size: 12px;
+  font: inherit;
+  font-size: 12.5px;
+  transition: background-color var(--t-fast) var(--ease);
 }
 
-.pal-item:hover,
+.pal-item:hover {
+  background: var(--ghost);
+}
+
 .pal-item.active {
-  background: var(--sel);
+  background: var(--vscode-list-activeSelectionBackground, var(--ghost-strong));
+  color: var(--vscode-list-activeSelectionForeground, var(--fg));
 }
 
-.pal-cat {
-  min-width: 68px;
-  font-size: 11px;
+body.vscode-high-contrast .pal-item.active,
+body.vscode-high-contrast-light .pal-item.active {
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--accent));
+  outline-offset: -1px;
 }
 
 .pal-lbl {
   flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pal-lbl mark {
+  background: transparent;
+  color: var(--vscode-textLink-foreground, var(--accent));
+  font-weight: 600;
+}
+
+/* On the selected row the selection color is already the accent: underline the match instead. */
+.pal-item.active .pal-lbl mark {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
 }
 
 .pal-kbd {
+  display: inline-flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.pal-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--track);
+  color: var(--dim);
   font-size: 11px;
-  opacity: 0.85;
+}
+
+.pal-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pal-foot .pal-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.pal-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--dim);
 }
 
 .img-preview {
@@ -3242,16 +3779,19 @@ body.vscode-high-contrast-light .ac-item.on {
 .charts-btn .ic {
   color: var(--ic-cyan);
   --ic-2: var(--ic-amber);
+  --ic-2-op: 1;
 }
 
 .validate-btn .ic {
   color: var(--ic-slate);
   --ic-2: var(--ic-mint);
+  --ic-2-op: 1;
 }
 
 .palette-btn .ic {
   color: var(--ic-slate);
   --ic-2: var(--ic-violet);
+  --ic-2-op: 1;
 }
 
 .schemapanel .seg {
@@ -3270,4 +3810,189 @@ body.vscode-high-contrast-light .gfoot {
   border-top: 1px solid var(--vscode-contrastBorder, var(--border));
 }
 
+/* ---------- v1.1: design system layer (shadcn/ui recipes + Ingot UI tokens) ---------- */
 
+/* Checkbox = shadcn Checkbox: rounded, filled with the primary color when checked. */
+#app input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex-shrink: 0;
+  display: inline-grid;
+  place-content: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--fg) 38%, transparent);
+  border-radius: var(--r-xs);
+  background: var(--vscode-checkbox-background, var(--vscode-input-background, var(--bg)));
+  box-shadow: var(--shadow-xs);
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease);
+}
+
+#app input[type='checkbox']::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  background: var(--primary-fg);
+  clip-path: polygon(14% 44%, 0 59%, 40% 100%, 100% 22%, 86% 8%, 39% 70%);
+  transform: scale(0);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+#app input[type='checkbox']:checked,
+#app input[type='checkbox']:indeterminate {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+#app input[type='checkbox']:checked::before {
+  transform: scale(1);
+}
+
+#app input[type='checkbox']:indeterminate::before {
+  height: 2px;
+  clip-path: none;
+  transform: scale(1);
+}
+
+#app input[type='checkbox']:hover:not(:checked) {
+  border-color: color-mix(in srgb, var(--fg) 60%, transparent);
+}
+
+#app input[type='checkbox']:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 0 3px var(--ring);
+}
+
+body.vscode-high-contrast #app input[type='checkbox'],
+body.vscode-high-contrast-light #app input[type='checkbox'] {
+  border-color: var(--vscode-contrastBorder, var(--fg));
+}
+
+/* Tooltip = shadcn Tooltip (see tooltip.ts): a small inverted label with an arrow, opened after a short delay. */
+.bj-tip {
+  position: fixed;
+  z-index: 100;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: 5px 9px;
+  border-radius: var(--r-sm);
+  background: var(--fg);
+  color: var(--bg);
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+  font-size: 11.5px;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  transform: translateY(var(--tip-dy, 3px)) scale(0.97);
+  transition:
+    opacity var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease-out);
+}
+
+.bj-tip.show {
+  opacity: 1;
+  transform: none;
+}
+
+.bj-tip.above {
+  --tip-dy: -3px;
+}
+
+.bj-tip::after {
+  content: '';
+  position: absolute;
+  left: var(--tip-x, 50%);
+  top: -4px;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  background: inherit;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+.bj-tip.above::after {
+  top: auto;
+  bottom: -4px;
+}
+
+.bj-tip kbd {
+  margin-left: 6px;
+  border-color: color-mix(in srgb, var(--bg) 35%, transparent);
+  background: color-mix(in srgb, var(--bg) 16%, transparent);
+  opacity: 1;
+}
+
+body.vscode-high-contrast .bj-tip,
+body.vscode-high-contrast-light .bj-tip {
+  background: var(--vscode-editorHoverWidget-background, var(--bg));
+  color: var(--fg);
+  border: 1px solid var(--vscode-contrastBorder, var(--fg));
+}
+
+/* Motion: short (110–260ms), on transform and opacity only. */
+@keyframes bj-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes bj-fade-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes bj-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+@keyframes bj-pop-in-x {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-4px) scale(0.97);
+  }
+}
+
+@keyframes bj-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+}
+
+@keyframes bj-cmd-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-6px) scale(0.97);
+  }
+}
+
+@keyframes bj-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

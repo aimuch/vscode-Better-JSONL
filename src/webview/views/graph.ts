@@ -531,7 +531,7 @@ export class GraphView implements View {
         : '';
       nodes.push(
         `<g class="gn${sel === n.key ? ' sel' : ''}${n.hit ? ' hitnode' : ''}" data-n="${n.id}" data-key="${esc(n.key)}" tabindex="0" role="button" aria-label="${esc(`${n.title} · ${kind}`)}"${canFold ? ` aria-expanded="${!n.collapsed}"` : ''} transform="translate(${n.x},${n.y})">` +
-          `<rect class="gn-bg" width="${n.w}" height="${n.h}" rx="6"/>` +
+          `<rect class="gn-bg" width="${n.w}" height="${n.h}" rx="8"/>` +
           `<line class="gsep" x1="0" x2="${n.w}" y1="${HEADER_H}" y2="${HEADER_H}"/>` +
           `<text class="gtitle" x="10" y="17">${esc(clip(n.title, 32))}<tspan class="dim" dx="8">${esc(kind)}</tspan></text>` +
           chev +

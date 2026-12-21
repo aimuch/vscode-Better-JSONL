@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — UI & interaction refresh
+
+- **Design tokens**: one radius / focus-ring / shadow / motion scale for the whole webview, after shadcn/ui (component recipes) and Ingot UI (Loopo depth and soft status tones). Every color is still derived from `--vscode-*` variables, so all VS Code themes, the fixed Light / Dark palettes and High Contrast keep working; High Contrast drops shadows and tints and keeps borders.
+- **Icons**: the toolbar and panel icons are now the Ingot UI twotone set (24px grid, round caps). The second tone reads the existing `--ic-2` accent, or the icon color at half opacity.
+- **Toolbar**: the view switcher and mode switches are shadcn-style tabs (a raised pill on a muted track); icon buttons, option toggles, badges and the search box share one size scale, a 3px focus halo and a small press feedback.
+- **Tooltips**: every toolbar and panel control shows a styled tooltip after a short delay (no delay while moving between controls), also on keyboard focus; a shortcut in the label becomes a key cap (`Word wrap ⌥Z`).
+- **Command palette**: a centered command dialog with grouped commands, the match highlighted, one key cap per key and a hint footer (`↑↓` navigate, `↵` run, `Esc` close); pointer and keyboard share one highlight.
+- **Panels and popovers**: the record editor, compare and analysis panels are bottom sheets with a soft rise-in, and the data behind them is dimmed (the dim layer takes no clicks). Menus, the column filter and the Go to box open with a short fade and scale. Settings sections are cards. Checkboxes are drawn in the theme's button color.
+- **Views**: the active record has a 2px accent bar in the gutter; grid sub-tables have rounded corners; column resize handles show a grab line; graph nodes are rounder and the selected node glows; zoom bar and overview are frosted cards.
+- **Fix**: the column filter popup no longer squeezes its title row when its height is capped; only the value list shrinks.
+- `prefers-reduced-motion` turns all motion off.
+
 ## 1.0.1
 
 - **Security & Robustness**: escaped `data-fd-eval` attribute values in Dataset Diff; disconnected toolbar `ResizeObserver` via `shellGone` abort signal; bounded Grid computed-column program cache (`200` entries) and cleared on column reset.
