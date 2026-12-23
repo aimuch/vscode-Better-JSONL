@@ -1,4 +1,4 @@
-// Makes the three README screenshots (docs/screenshots/*.png) from the real webview bundle.
+// Makes the README screenshots (docs/screenshots/*.png) from the real webview bundle.
 // Run: npm run screenshots
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -62,6 +62,21 @@ await report((r) => r.active === 3 && r.selected.length === 2);
 await page.click('.toolbar [data-view="graph"]');
 await report((r) => r.view === 'graph' && r.graph && r.graph.nodes > 3);
 await shot('graph');
+
+// Fields sidebar: two levels ticked in a log file.
+const svc = ['api', 'auth', 'billing', 'search'];
+const log = Array.from({ length: 240 }, (_, i) => JSON.stringify({ id: 1000 + i, ts: new Date(Date.UTC(2026, 9, 27, 9, 0, i * 37)).toISOString(), level: i % 17 === 0 ? 'error' : i % 5 === 0 ? 'warn' : 'info', service: svc[i % 4], ms: Math.round(40 + 900 * Math.abs(Math.sin(i * 1.7))), user: { name: ['Ada', 'Mo', 'Lin'][i % 3] } })).join('\n');
+await page.goto(base);
+await page.waitForFunction(() => window.harness && window.__posted.some((m) => m.type === 'ready'));
+await page.evaluate((text) => window.harness.load('logs.jsonl', { text, isJsonl: true }), log);
+await report((r) => r.fileName === 'logs.jsonl' && r.stats.parsed >= r.stats.lines);
+await page.click('.fields-btn');
+await page.click('.flds-item[data-f="level"] .flds-row');
+await page.click('.flds-item[data-f="ms"] .flds-row');
+await page.locator('.flds-item[data-f="level"] .flds-val').nth(1).click();
+await page.locator('.flds-item[data-f="level"] .flds-val').nth(2).click();
+await report((r) => r.query.includes(' or '));
+await shot('fields');
 
 await browser.close();
 server.close();

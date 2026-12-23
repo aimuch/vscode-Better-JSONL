@@ -2333,9 +2333,9 @@ export function compileJq(src: string, modules: Map<string, string | null> = new
   };
 }
 
-/** A search that starts with `.` (or one of these functions) is a jq filter. */
+/** A search that starts with `.` or `(.` (or one of these functions) is a jq filter. */
 const JQ_START =
-  /^(?:\.|(?:select|map|map_values|has|any|all|test|to_entries|from_entries|with_entries|paths|recurse|keys|length|type|index|rindex|indices|del|delpaths|getpath|setpath)\s*\(|(?:if|def|reduce|foreach|import|include|label)\s|try\s|\[\s*inputs\b|inputs?\s*\||@(?:text|json|csv|tsv|html|uri|sh|base64d?|base32d?)\b)/;
+  /^(?:\.|\([\s(]*\.|(?:select|map|map_values|has|any|all|test|to_entries|from_entries|with_entries|paths|recurse|keys|length|type|index|rindex|indices|del|delpaths|getpath|setpath)\s*\(|(?:if|def|reduce|foreach|import|include|label)\s|try\s|\[\s*inputs\b|inputs?\s*\||@(?:text|json|csv|tsv|html|uri|sh|base64d?|base32d?)\b)/;
 
 /**
  * Reads the search text as a query when it looks like one: `$…` is JSONPath, `.…` is jq.

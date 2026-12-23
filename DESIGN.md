@@ -212,11 +212,20 @@
 - 结果保留它在文档中的位置（父链，不复制路径数组）。JSONL：jq 有一个不是 `false` / `null` 的结果，或 JSONPath 结果非空，记录就匹配；`$[?…]` 把记录当作根数组的元素来测试。单个 JSON 文档：有位置的结果就是匹配项，`Enter` 跳过去；计算出的值显示在状态栏。
 - 一次查询最多产生 20 万个结果或步骤，超过时停止并提示。无效的查询按普通文本搜索，状态栏说明原因。
 
+### 6.5.1 字段侧栏与筛选条（v1.3）
+
+- 字段侧栏（`fieldsPanel.ts`，计算在 `fields.ts`，可单测）：对记录做一次分片扫描，得到每个字段的类型、出现率、不同值数量、最常见的 8 个值，数值字段另有 min / avg / max 和 16 段直方图。上限：4 层嵌套、400 个字段、每字段 2000 个不同值、超过 160 字符的字符串只计数。超过 2 万行时等距抽样，并在底部写明。
+- 勾选值不引入第二套筛选状态：侧栏只生成一条 jq 写进搜索框（同字段用 `or`，不同字段用 `and`）。用户改了搜索框，勾选就清空。被替换的搜索可以在提示里撤销。
+- 投影结果（SQL、jq Transform）里的字段不属于原文件，所以这时只能看分布，不能勾选。
+- `suggestGroup` / `suggestMetric` 用同一份画像为透视和图表选默认字段：分组取重复值少的类别字段，指标避开 id、状态码和时间。
+- 随机抽样、数据质量和 Schema 校验的结果共用 `subsetFilter`。筛选条把所有生效的筛选显示为可单独移除的标签。
+- 工具栏按自身宽度分五档（`#app[data-width]`：tiny < 520、mini < 820、compact < 1080、medium < 1440、full）。分析工具始终在 Analyze 菜单里，mini 以下把次要按钮也放进去。
+
 ### 6.6 设置面板与主题
 
 - 工具栏右侧的齿轮按钮打开右侧抽屉（结构参考 Git Map 的设置面板）：分段按钮、复选框，底部链接打开 VS Code 设置编辑器。
 - 面板的每次修改都发消息给宿主，宿主写入 VS Code 设置：工作区设置了这个值时写工作区，否则写用户设置。这样被修改的总是"正在生效的值"。缩进一栏显示 2、4 和正在使用的值（设置允许 1 到 8）。所有视图通过配置变更事件同步。宿主只接受白名单里的设置键，并按 `package.json` 里的取值范围校验值。
-- 视觉规范（v1.1）：圆角、焦点环、阴影、动效使用同一套 token（`style.css` 开头的 `--r-*`、`--ring`、`--shadow-*`、`--t*`、`--ease*`）。组件写法参照 shadcn/ui（Tabs、Button、Input、DropdownMenu、Command、Tooltip、Checkbox），层次与状态色参照 Ingot UI 的 Loopo 系统。token 的颜色全部由 `--vscode-*` 变量推导，所以下面的主题规则不变；高对比主题去掉阴影和底色，只保留边框。图标来自 Ingot UI（twotone，24px 网格），内联在 `icons.ts`，不增加运行时依赖。工具提示由 `tooltip.ts` 绘制：读取控件的 `title`，悬停期间暂时移走该属性，离开后放回。动效只用 `transform` / `opacity`，`prefers-reduced-motion` 时关闭。
+- 视觉规范（v1.1）：圆角、焦点环、阴影、动效使用同一套 token（`style.css` 开头的 `--r-*`、`--ring`、`--shadow-*`、`--t*`、`--ease*`）。组件写法参照 shadcn/ui（Tabs、Button、Input、DropdownMenu、ContextMenu、Command、Tooltip、Checkbox、Sidebar、Empty、Sonner），层次与状态色参照 Ingot UI 的 Loopo 系统。token 的颜色全部由 `--vscode-*` 变量推导，所以下面的主题规则不变；高对比主题去掉阴影和底色，只保留边框。图标来自 Ingot UI（twotone，24px 网格），内联在 `icons.ts`，不增加运行时依赖。工具提示由 `tooltip.ts` 绘制：读取控件的 `title`，悬停期间暂时移走该属性，离开后放回。动效只用 `transform` / `opacity`，`prefers-reduced-motion` 时关闭。
 - 主题：`vscode` 时直接使用 VS Code 注入的 `--vscode-*` 变量；`light` / `dark` 时在 `body[data-theme]` 上用一整套固定配色（VS Code Light Modern / Dark Modern）覆盖这些变量；`system` 时按 `prefers-color-scheme` 选择 light 或 dark，并监听系统切换。VS Code 默认把 Electron 的 `nativeTheme.themeSource` 设为 `system`，所以它反映操作系统；如果用户设置了 `window.systemColorTheme`，则以它为准。
 
 ### 6.7 界面语言（中文 / English）

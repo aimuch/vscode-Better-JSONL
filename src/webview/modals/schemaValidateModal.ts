@@ -5,10 +5,13 @@ import { icon } from '../icons';
 import { esc, type JVal } from '../json';
 import { validateSingleRecord, type SchemaValidationReport, type SchemaViolation } from '../schemaValidate';
 import { trapModalTabKey } from '../stateMachines';
+import { closeX, emptyState } from '../ui';
 
 export interface SchemaValidateHost {
   records(): Iterable<{ line: number; value: JVal }>;
   pickSchemaFile(): void;
+  /** A JSON Schema that describes the rows on screen. */
+  inferSchema(): string;
   filterLines(label: string, lines: number[]): void;
   jumpToLine(line: number): void;
   onClose(): void;
@@ -43,13 +46,19 @@ export class SchemaValidateModal {
       <div class="ep-head">
         <span class="ep-title">${icon('check-doc', 14)} ${esc(t('Validate JSON Schema'))}</span>
         <span class="dim val-meta">${esc(this.schemaName)}</span>
-      </div>
+${closeX()}      </div>
       <div class="val-split">
         <textarea class="val-input mono" spellcheck="false" aria-label="${esc(t('JSON Schema'))}">${esc(this.schemaText)}</textarea>
-        <div class="val-results"></div>
+        <div class="val-results">${emptyState({
+          icon: 'check-doc',
+          title: t('Check records against a schema'),
+          text: t('Paste a schema, load one from a file, or start from the schema these records have.'),
+          actions: [{ label: t('Infer from data'), attr: 'data-val-infer' }],
+        })}</div>
       </div>
       <div class="ep-actions">
         <button class="btn primary" data-val-run>${esc(t('Validate'))}</button>
+        <button class="btn" data-val-infer>${icon('wand', 12)}${esc(t('Infer from data'))}</button>
         <button class="btn" data-val-pick>${esc(t('Load .schema.json…'))}</button>
         <span class="spring"></span>
         <button class="btn" data-val-close>${esc(t('Close'))} <kbd>Esc</kbd></button>
@@ -57,6 +66,12 @@ export class SchemaValidateModal {
 
     const ta = this.el.querySelector('.val-input') as HTMLTextAreaElement;
     this.el.querySelector('[data-val-pick]')?.addEventListener('click', () => this.host.pickSchemaFile());
+    this.el.querySelectorAll('[data-val-infer]').forEach((b) =>
+      b.addEventListener('click', () => {
+        this.setSchemaFromHost(t('Inferred from data'), this.host.inferSchema());
+        ta.focus();
+      }),
+    );
     this.el.querySelector('[data-val-run]')?.addEventListener('click', () => {
       this.schemaText = ta.value;
       void this.runValidation();
@@ -145,7 +160,7 @@ export class SchemaValidateModal {
     this.lastReport = rep;
     const summary =
       rep.invalidLines.length === 0
-        ? `<div class="val-ok">${esc(t('All {0} records match the schema.', rep.checked.toLocaleString()))}</div>`
+        ? emptyState({ icon: 'circle-check', title: t('All {0} records match the schema.', rep.checked.toLocaleString()) })
         : `<div class="val-summary">
             <span class="badge bad">${esc(t('{0} invalid', rep.invalidLines.length.toLocaleString()))}</span>
             <span class="dim">${esc(t('{0} valid of {1}', rep.validLines.toLocaleString(), rep.checked.toLocaleString()))}</span>

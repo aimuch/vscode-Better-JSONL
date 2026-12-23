@@ -4,6 +4,7 @@ import { defer, type App, type View } from '../app';
 import { resolveAtPathKey } from '../inspect';
 import { childKey, decodeKey, esc, highlightRaw, parseJson, type JVal } from '../json';
 import { icon } from '../icons';
+import { emptyState } from '../ui';
 import { isTextQuery, K_ERROR, K_VALUE, stepIn, type Query } from '../model';
 import { buildLines, countLines, isFolded, lineHtml, lineText, type PLine } from './lines';
 
@@ -589,14 +590,20 @@ export class FormattedView implements View {
     const last = Math.min(this.total, this.rowAt(virtTop + vh) + 5);
     this.rows.style.transform = `translateY(${st + this.topOf(first) - virtTop}px)`;
     if (this.total === 0) {
-      const note = app.model.loading
-        ? t('Loading…')
-        : app.searching
-          ? t('Searching…')
-          : app.recsFiltered()
-            ? t('No line matches the search.')
-            : t('The file is empty.');
-      this.rows.innerHTML = `<div class="empty-note">${note}</div>`;
+      const w = this.scroller.clientWidth;
+      if (app.model.loading || app.searching) this.rows.innerHTML = `<div class="empty-note">${t(app.model.loading ? 'Loading…' : 'Searching…')}</div>`;
+      else if (app.recsFiltered())
+        this.rows.innerHTML = emptyState({
+          icon: 'search',
+          title: t('No line matches the search.'),
+          text: t('Change the search or remove a filter to see lines again.'),
+          actions: [
+            { label: t('Clear all filters'), attr: 'data-clear-all-filters', primary: true },
+            ...(app.state.filterOnly && app.query.text && !app.hasGlobalRowFilter() ? [{ label: t('Show all lines'), attr: 'data-show-all' }] : []),
+          ],
+          width: w,
+        });
+      else this.rows.innerHTML = emptyState({ icon: 'file-code', title: t('The file is empty.'), width: w });
       this.rendered = 0;
       return;
     }

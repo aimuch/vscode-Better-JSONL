@@ -58,6 +58,12 @@ const P: Record<string, string> = {
   charts: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path class="ic-2" d="m19 9-5 5-4-4-3 3"/>',
   'check-doc':
     '<path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2"/><path class="ic-2" d="M14 3v4a1 1 0 0 0 1 1h4M9 15l2 2 4-4"/>',
+  fields:
+    '<path d="M13 5h8M13 9h5M13 15h8M13 19h5M3 5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path class="ic-2" d="M3 15a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>',
+  dice: '<path d="M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path class="ic-2" d="M8.5 8.5h.01M12 12h.01M15.5 15.5h.01" stroke-width="2.6"/>',
+  'filter-off':
+    '<path d="M8 4h12v2.17a2 2 0 0 1-.59 1.42L15.5 11.5M15 15v4l-6 2v-8.5L4.52 7.57A2 2 0 0 1 4 6.23V4"/><path class="ic-2" d="m3 3 18 18"/>',
+  path: '<path d="M3 19a2 2 0 1 0 4 0 2 2 0 0 0-4 0M19 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4"/><path class="ic-2" d="M11 19h5.5a3.5 3.5 0 0 0 0-7h-8a3.5 3.5 0 0 1 0-7H13"/>',
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
   command: '<path d="M7 9a2 2 0 1 1 2-2v10a2 2 0 1 1-2-2h10a2 2 0 1 1-2 2V7a2 2 0 1 1 2 2z"/>',
   check: '<path d="M5 12l5 5L20 7"/>',

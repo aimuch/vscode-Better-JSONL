@@ -38,7 +38,14 @@ class Check {
   }
 }
 
+// `SHARD=2/3 node test/web/run.mjs` runs every third scenario, so shards can run side by side; `ONLY=W55,W56` picks some.
+// Such a run prints its result and leaves the report files alone.
+const [shard, shards] = (process.env.SHARD ?? '1/1').split('/').map(Number);
+let scenarioNo = 0;
+
 async function scenario(id, name, modes, fn) {
+  if (scenarioNo++ % shards !== shard - 1) return;
+  if (process.env.ONLY && !process.env.ONLY.split(',').includes(id)) return;
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
   const page = await context.newPage();
   const errors = [];
@@ -95,6 +102,12 @@ const posted = (page, type) => page.evaluate((t) => window.harness.posted(t), ty
 const send = (page, msg) => page.evaluate((m) => window.harness.send(m), msg);
 const rowLocator = (page, r) => page.locator(`.formatted .row.first[data-r="${r}"]`);
 const tabBtn = (page, view) => page.locator(`.toolbar [data-view="${view}"]`);
+
+/** Runs an entry of the toolbar's Analyze menu. */
+async function openTool(page, id) {
+  await page.click('.tools-btn');
+  await page.click(`.tools-menu [data-tool="${id}"]`);
+}
 
 // ---------- scenarios ----------
 
@@ -179,7 +192,7 @@ await scenario('W05', 'Expand all; fold a node; Focus again', [], async ({ page,
 await scenario('W06', 'Search, match stepping, filter, and path queries', [], async ({ page, check, shot }) => {
   await open(page, 'events.jsonl');
   await complete(page);
-  await page.fill('.search input', 'Ada');
+  await page.fill('.toolbar .search input', 'Ada');
   let r = await report(page, (x) => x.matches === 4);
   check.eq('text matches', r.matches, 4);
   check.ok('marks drawn', (await page.locator('.formatted mark').count()) > 0);
@@ -187,13 +200,13 @@ await scenario('W06', 'Search, match stepping, filter, and path queries', [], as
   r = await report(page, (x) => x.filterOnly === true);
   check.eq('filter shows only the 4 matching lines', await page.locator('.formatted .row.first').count(), 4);
   await shot('Search "Ada" with filter on');
-  await page.fill('.search input', 'level=warn');
+  await page.fill('.toolbar .search input', 'level=warn');
   r = await report(page, (x) => x.matches === 3);
   check.eq('path query level=warn', r.matches, 3);
-  await page.fill('.search input', 'ms>100');
+  await page.fill('.toolbar .search input', 'ms>100');
   r = await report(page, (x) => x.matches === 1);
   check.eq('numeric query ms>100', r.matches, 1);
-  await page.fill('.search input', 'user.name:kai');
+  await page.fill('.toolbar .search input', 'user.name:kai');
   r = await report(page, (x) => x.matches === 3);
   check.eq('nested path contains', r.matches, 3);
 });
@@ -711,10 +724,10 @@ await scenario('W28', 'Large file: bytes arrive in chunks, lines are decoded on 
   r = await report(page, (x) => x.active === 2999);
   const last = await page.locator('.formatted .row[data-r="2999"]').allInnerTexts();
   check.ok('the last line expands with its own text and no carriage return', last.join('\n').includes('"名字-2999-ünï"') && !last.join('').includes('\r'), last.slice(0, 3));
-  await page.fill('.search input', '名字-2500-');
+  await page.fill('.toolbar .search input', '名字-2500-');
   r = await report(page, (x) => x.matches === 1 && !x.searching);
   check.eq('search reads the bytes', r.matches, 1);
-  await page.fill('.search input', '');
+  await page.fill('.toolbar .search input', '');
   await report(page, (x) => x.matches === 0);
   await tabBtn(page, 'grid').click();
   r = await report(page, (x) => x.view === 'grid');
@@ -864,7 +877,7 @@ await scenario('W34', '200 000 lines: the first paint does not wait for the scan
   await send(page, { type: 'selection', lines: [199995], active: 199995 });
   r = await report(page, (x) => x.active === 199995);
   check.eq('the invalid line has its two rows', await page.locator('.formatted .row.err[data-r="199990"]').count(), 2);
-  await page.fill('.search input', 'level=warn');
+  await page.fill('.toolbar .search input', 'level=warn');
   r = await report(page, (x) => !x.searching && x.matches > 0, 20000);
   // Line 199 990 was a "warn" line before it became invalid.
   check.eq('a path query over 21 MB runs in slices and finds every 7th line', r.matches, Math.ceil(200000 / 7) - 1);
@@ -914,10 +927,10 @@ await scenario('W37', 'One JSON document: search finds what is inside folded nod
   });
   let r = await report(page, (x) => x.fileName === 'doc.json' && x.formatted);
   check.eq('opens folded', r.formatted.totalRows, 4);
-  await page.fill('.search input', 'n199999');
+  await page.fill('.toolbar .search input', 'n199999');
   r = await report(page, (x) => x.matches === 1);
   check.eq('the counter shows the match before anything is opened', [await page.locator('.search .count').innerText(), r.formatted.totalRows], ['– / 1', 4]);
-  await page.press('.search input', 'Enter');
+  await page.press('.toolbar .search input', 'Enter');
   r = await report(page, (x) => x.formatted.totalRows > 4);
   const hit = page.locator('.formatted .row.hit');
   check.eq('Enter goes to the match', [await hit.count(), (await hit.innerText()).includes('"n199999"'), await page.locator('.search .count').innerText()], [1, true, '1 / 1']);
@@ -925,18 +938,18 @@ await scenario('W37', 'One JSON document: search finds what is inside folded nod
   check.eq('only the way to the match is opened', r.formatted.totalRows, 200000 + 5 + 4);
   check.ok('the text is marked', (await page.locator('.formatted .row.hit mark').count()) === 1);
   await shot('Search inside a folded 10 MB JSON document');
-  await page.fill('.search input', 'needle');
+  await page.fill('.toolbar .search input', 'needle');
   // The search before also had one match: wait for the counter of the new one (no match in focus yet).
   await page.waitForFunction(() => document.querySelector('.search .count').textContent === '– / 1');
-  await page.press('.search input', 'Enter');
+  await page.press('.toolbar .search input', 'Enter');
   await page.waitForFunction(() => document.querySelector('.formatted .row.hit')?.textContent.includes('needle-in-meta'));
   check.ok('a second search goes to its own match', true);
-  await page.fill('.search input', '"id": ');
+  await page.fill('.toolbar .search input', '"id": ');
   r = await report(page, (x) => x.matches === 1000);
   check.eq('many matches: the counter stops at 1 000 and says there are more', await page.locator('.search .count').innerText(), '– / 1,000+');
-  await page.press('.search input', 'Enter');
-  await page.press('.search input', 'Enter');
-  await page.press('.search input', 'Shift+Enter');
+  await page.press('.toolbar .search input', 'Enter');
+  await page.press('.toolbar .search input', 'Enter');
+  await page.press('.toolbar .search input', 'Shift+Enter');
   await page.waitForFunction(() => document.querySelector('.search .count').textContent.startsWith('1 /'));
   check.ok('Enter and Shift+Enter step through the matches', (await hit.innerText()).includes('"id": 0'), await hit.innerText());
 });
@@ -1049,33 +1062,33 @@ await scenario('W41', 'Search with jq and JSONPath: JSON Lines records, results 
   await open(page, 'events.jsonl');
   await complete(page);
   const count = () => page.locator('.search .count').innerText();
-  await page.fill('.search input', '.level == "warn"');
+  await page.fill('.toolbar .search input', '.level == "warn"');
   let r = await report(page, (x) => x.matches === 3);
   check.ok('jq matches records, and says it is jq', (await count()).startsWith('jq · '), await count());
-  await page.fill('.search input', 'select(.ms > 100) | .user.name');
+  await page.fill('.toolbar .search input', 'select(.ms > 100) | .user.name');
   r = await report(page, (x) => x.matches === 1);
   check.eq('select and a pipe', r.matches, 1);
-  await page.fill('.search input', '$[?@.ms > 10]');
+  await page.fill('.toolbar .search input', '$[?@.ms > 10]');
   r = await report(page, (x) => x.matches === 3);
   check.ok('JSONPath filter on each record', (await count()).startsWith('JSONPath · '), await count());
-  await page.fill('.search input', '$..roles[?@ == "admin"]');
+  await page.fill('.toolbar .search input', '$..roles[?@ == "admin"]');
   r = await report(page, (x) => x.matches === 1);
   check.eq('JSONPath descendants', r.matches, 1);
-  await page.fill('.search input', '.level ==');
+  await page.fill('.toolbar .search input', '.level ==');
   r = await report(page, (x) => x.notes.some((n) => n.startsWith('jq: ')));
   check.ok('an invalid query is searched as text and says why', r.notes.some((n) => n.startsWith('jq: ')), r.notes);
   await shot('jq error in the status bar');
   // One JSON document: results are places in it.
   await open(page, 'doc.json', { text: JSON.stringify({ rows: [{ id: 1, tags: ['x'] }, { id: 2, tags: [] }], meta: { n: 2 } }, null, 2) });
-  await page.fill('.search input', '.rows[] | select(.id == 2) | .tags');
+  await page.fill('.toolbar .search input', '.rows[] | select(.id == 2) | .tags');
   r = await report(page, (x) => x.matches === 1);
-  await page.press('.search input', 'Enter');
+  await page.press('.toolbar .search input', 'Enter');
   await page.waitForFunction(() => document.querySelector('.formatted .row.hit')?.textContent.includes('"tags": []'));
   check.eq('Enter goes to the result', await count(), 'jq · 1 / 1');
-  await page.fill('.search input', '.rows | length');
+  await page.fill('.toolbar .search input', '.rows | length');
   r = await report(page, (x) => x.notes.includes('Result: 2'));
   check.ok('a computed value shows in the status bar', r.notes.includes('Result: 2'), r.notes);
-  await page.fill('.search input', '$..id');
+  await page.fill('.toolbar .search input', '$..id');
   r = await report(page, (x) => x.matches === 2);
   check.eq('JSONPath in one document', r.matches, 2);
 });
@@ -1142,7 +1155,7 @@ await scenario('W43', 'Export: rows as CSV or JSON Lines, sent in pieces when th
   await page.waitForFunction(() => window.harness.posted('exportData').length === 2);
   check.eq('then the last, empty piece', (await posted(page, 'exportData'))[1], { type: 'exportData', id: start.id, data: '', done: true });
   // Search narrows the rows; JSON Lines are the raw lines.
-  await page.fill('.search input', 'level=warn');
+  await page.fill('.toolbar .search input', 'level=warn');
   await report(page, (x) => x.matches === 3);
   await page.click('.export-btn');
   await page.click('[data-export="rows:jsonl"]');
@@ -1271,7 +1284,7 @@ await scenario('W48', 'One JSON value over the string limit: an array is read it
   await page.locator('.formatted .row.first[data-r="1999"] .a-goto').click();
   // Pretty-printed with one space: "{", "meta" (3 lines), "rows": [, then each item takes 4 lines from line 5 (0-based).
   check.eq('Source goes to the line of the item in the file', (await posted(page, 'reveal')).at(-1).line, 5 + 1999 * 4);
-  await page.fill('.search input', '.id == 1500');
+  await page.fill('.toolbar .search input', '.id == 1500');
   r = await report(page, (x) => x.matches === 1);
   check.eq('jq on the items', r.matches, 1);
   await tabBtn(page, 'grid').click();
@@ -1283,9 +1296,9 @@ await scenario('W48', 'One JSON value over the string limit: an array is read it
   await page.evaluate((t) => window.harness.loadLarge('one.json', new TextEncoder().encode(t), { chunk: 333 }), text);
   r = await report(page, (x) => x.large && x.fileName === 'one.json' && x.formatted, 20000);
   check.eq('one value', [r.isJsonl, r.stats.valid], [false, 1]);
-  await page.fill('.search input', '.big');
+  await page.fill('.toolbar .search input', '.big');
   r = await report(page, (x) => x.matches === 1);
-  await page.press('.search input', 'Enter');
+  await page.press('.toolbar .search input', 'Enter');
   await page.waitForFunction(() => document.querySelector('.formatted .row.hit')?.textContent.includes('12345678901234567890'));
   check.ok('a big integer keeps its text', true);
   await openBlank(page);
@@ -1324,29 +1337,29 @@ await scenario('W49', 'Expand all on a file over 50 MB asks first; Cancel keeps 
 await scenario('W50', 'jq modules come from the host; input and inputs run once over the whole file', [], async ({ page, check, shot }) => {
   await open(page, 'events.jsonl');
   await complete(page);
-  await page.fill('.search input', 'import "lib" as l; select(.ms | l::slow)');
+  await page.fill('.toolbar .search input', 'import "lib" as l; select(.ms | l::slow)');
   await page.waitForFunction(() => window.harness.posted('readModules').length === 1);
   check.eq('the module is asked for', (await posted(page, 'readModules'))[0], { type: 'readModules', keys: ['jq:lib'] });
   await send(page, { type: 'modules', files: { 'jq:lib': 'def slow: . != null and . > 100;' } });
   let r = await report(page, (x) => x.matches === 1);
   check.eq('then the query runs', r.matches, 1);
-  await page.fill('.search input', 'include "none"; .');
+  await page.fill('.toolbar .search input', 'include "none"; .');
   await page.waitForFunction(() => window.harness.posted('readModules').length === 2);
   await send(page, { type: 'modules', files: { 'jq:none': null } });
   r = await report(page, (x) => x.notes.some((n) => n.includes('module not found')));
   check.ok('a module that is not there says so', true);
-  await page.fill('.search input', '[inputs | .ms // 0] | add');
+  await page.fill('.toolbar .search input', '[inputs | .ms // 0] | add');
   r = await report(page, (x) => x.notes.includes('Result: 1907'));
   check.ok('an aggregate over every record shows in the status bar', r.notes.includes('Result: 1907'), r.notes);
   // As in jq, .level on a record that is an array is an error: `?` skips it.
-  await page.fill('.search input', 'inputs | select(.level? == "warn")');
+  await page.fill('.toolbar .search input', 'inputs | select(.level? == "warn")');
   r = await report(page, (x) => x.matches === 3);
   check.eq('records from inputs are matches', r.matches, 3);
   await shot('inputs: the records that match');
-  await page.fill('.search input', '.user.name as $n | "\\($n)!" == "Ada!"');
+  await page.fill('.toolbar .search input', '.user.name as $n | "\\($n)!" == "Ada!"');
   r = await report(page, (x) => x.matches === 4 && !x.notes.length);
   check.eq('string interpolation in a filter', r.matches, 4);
-  await page.fill('.search input', '.tags as [$a] ?// $a | $a == "db"');
+  await page.fill('.toolbar .search input', '.tags as [$a] ?// $a | $a == "db"');
   r = await report(page, (x) => x.matches === 1);
   check.eq('?// destructuring', r.matches, 1);
 });
@@ -1367,7 +1380,7 @@ await scenario('W36', 'The background scan and search do not wait for timers (a 
   // The report itself comes from a (slow) timer. The scan must be complete when it arrives.
   const first = await page.waitForFunction(() => window.harness.posted('report')[0]?.report, null, { timeout: 15000 }).then((h) => h.jsonValue());
   check.eq('the whole file is scanned by the first report', [first.stats.parsed, first.stats.valid], [200000, 200000]);
-  await page.fill('.search input', 'level=warn');
+  await page.fill('.toolbar .search input', 'level=warn');
   const r = await report(page, (x) => x.matches > 0 && !x.searching, 20000);
   check.eq('the sliced search finishes too', r.matches, Math.ceil(200000 / 7));
 });
@@ -1376,26 +1389,26 @@ await scenario('W51', 'Grid scales past 1.5M rows (>33.5M px); cross-token marks
   // 1. Cross-token plain-text <mark> in Formatted view, and nested sub-grid double-click reveal in Grid.
   await open(page, 'events.jsonl');
   await complete(page);
-  await page.fill('.search input', '"id": 1001');
+  await page.fill('.toolbar .search input', '"id": 1001');
   await report(page, (x) => x.matches >= 0);
-  await page.fill('.search input', '"id":1001');
+  await page.fill('.toolbar .search input', '"id":1001');
   await report(page, (x) => x.matches === 1);
   // Expand record 0 (active) shows `"id": 1001`; check cross-span mark on `"id": 1001` in single JSON too.
   await open(page, 'sample.json');
   await complete(page);
-  await page.fill('.search input', '"name": "Lin"');
+  await page.fill('.toolbar .search input', '"name": "Lin"');
   let r = await report(page, (x) => x.matches === 1);
-  await page.press('.search input', 'Enter');
+  await page.press('.toolbar .search input', 'Enter');
   await page.waitForFunction(() => document.querySelectorAll('.formatted .row.hit mark').length >= 2);
   check.ok('cross-token plain-text search marks across key, colon and value spans', true);
 
   // 2. Graph view highlights jq / JSONPath matches on a single JSON document and updates the counter.
   await tabBtn(page, 'graph').click();
   r = await report(page, (x) => x.view === 'graph');
-  await page.fill('.search input', '$.maintainers[1].name');
+  await page.fill('.toolbar .search input', '$.maintainers[1].name');
   r = await report(page, (x) => x.matches === 1);
   check.eq('graph counter shows JSONPath match count', await page.locator('.search .count').innerText(), 'JSONPath · – / 1');
-  await page.press('.search input', 'Enter');
+  await page.press('.toolbar .search input', 'Enter');
   r = await report(page, (x) => x.graph?.selectedPath === '$.maintainers[1]');
   check.eq('Enter in Graph selects the node containing the matched member', r.graph.selectedPath, '$.maintainers[1]');
 
@@ -1469,25 +1482,25 @@ await scenario('W52', 'v0.8 features: JSON unpack, multiline & Markdown inspecto
 
   // 2. Search mode toggles: literal (""), case-sensitive (Aa), regex (.*).
   await page.click('.lit-btn');
-  await page.fill('.search input', '[lit]+');
+  await page.fill('.toolbar .search input', '[lit]+');
   r = await report(page, (x) => x.matches === 1);
   check.eq('literal mode matches [lit]+', r.matches, 1);
   await page.click('.lit-btn');
 
   await page.click('.case-btn');
-  await page.fill('.search input', 'HELLO');
+  await page.fill('.toolbar .search input', 'HELLO');
   r = await report(page, (x) => x.matches === 1);
   check.eq('case-sensitive mode matches HELLO only', r.matches, 1);
   await page.click('.case-btn');
 
   await page.click('.regex-btn');
-  await page.fill('.search input', '"ms":(50|200)');
+  await page.fill('.toolbar .search input', '"ms":(50|200)');
   r = await report(page, (x) => x.matches === 2);
   check.eq('regex mode matches 2 records', r.matches, 2);
   await page.click('.regex-btn');
 
   // 3. jq Transform virtual projection across views.
-  await page.fill('.search input', '{id, fast: (.ms < 100)}');
+  await page.fill('.toolbar .search input', '{id, fast: (.ms < 100)}');
   await page.click('.xform-btn');
   await page.waitForFunction(() => document.querySelector('.proj-chip') !== null);
   await tabBtn(page, 'grid').click();
@@ -1495,7 +1508,7 @@ await scenario('W52', 'v0.8 features: JSON unpack, multiline & Markdown inspecto
   check.eq('projected virtual Grid columns', r.grid.columns, ['id', 'fast']);
   await shot('jq Transform projected view in Grid');
   await page.click('[data-exit-xform]');
-  await page.fill('.search input', '');
+  await page.fill('.toolbar .search input', '');
   await tabBtn(page, 'formatted').click();
   r = await report(page, (x) => x.view === 'formatted' && x.stats.lines === 3);
 
@@ -1506,7 +1519,7 @@ await scenario('W52', 'v0.8 features: JSON unpack, multiline & Markdown inspecto
   await page.click('.bm-btn');
   await page.waitForFunction(() => document.querySelectorAll('.formatted .row.first').length === 1);
   check.eq('bookmarked-only filter shows 1 record', await page.locator('.formatted .row.first').count(), 1);
-  await page.click('[data-clear-all-filters]');
+  await page.click('.status [data-clear-all-filters]');
   await page.waitForFunction(() => document.querySelectorAll('.formatted .row.first').length === 3);
   check.eq('Clear all filters chip restores all 3 records', await page.locator('.formatted .row.first').count(), 3);
 
@@ -1540,14 +1553,14 @@ await scenario('W52', 'v0.8 features: JSON unpack, multiline & Markdown inspecto
   await page.keyboard.press('Escape');
 
   // 6. Schema Generator modal, Batch jq Rewrite preview & apply, and Markdown Table export.
-  await page.click('.schema-btn');
+  await openTool(page, 'schema');
   await page.locator('.schemapanel').waitFor({ state: 'visible' });
   check.ok('TypeScript interface inferred', (await page.locator('.schemapanel .sp-code').innerText()).includes('export interface V08'));
   await page.click('.schemapanel [data-stab="zod"]');
   check.ok('Zod schema generated', (await page.locator('.schemapanel .sp-code').innerText()).includes('z.object'));
   await page.keyboard.press('Escape');
 
-  await page.click('.wand-btn');
+  await openTool(page, 'wand');
   await page.locator('.batchpanel').waitFor({ state: 'visible' });
   await page.fill('.batchpanel .batch-expr', '.ms += 5');
   await page.click('.batchpanel .batch-prev');
@@ -1624,12 +1637,12 @@ await scenario('W53', 'v0.9 features: promoted nested Grid columns, Pivot summar
   await page.keyboard.press('Escape');
 
   // 2. Schema-Aware Search & jq Autocomplete (`.ac-menu` + Tab accept).
-  await page.locator('.search input').focus();
+  await page.locator('.toolbar .search input').focus();
   await page.keyboard.type('.user.n');
   await page.locator('.ac-menu').waitFor({ state: 'visible' });
   await page.keyboard.press('Tab');
-  check.eq('Tab accepts autocomplete field path', await page.locator('.search input').inputValue(), '.user.name');
-  await page.fill('.search input', '');
+  check.eq('Tab accepts autocomplete field path', await page.locator('.toolbar .search input').inputValue(), '.user.name');
+  await page.fill('.toolbar .search input', '');
   await report(page, (x) => !x.query);
 
   // 3. Trace / Request Waterfall View (right-click `trace_id` -> `Trace call flow`).
@@ -1655,7 +1668,7 @@ await scenario('W53', 'v0.9 features: promoted nested Grid columns, Pivot summar
   check.eq('Home key jumps to first record', r.active, 0);
 
   // 5. Pivot & Group-By Summary Panel (`.pivot-btn` -> `.piv-row` drill-down filter).
-  await page.click('.pivot-btn');
+  await openTool(page, 'pivot');
   await page.locator('.pivotpanel').waitFor({ state: 'visible' });
   await page.selectOption('[data-piv-group]', 'service');
   await page.selectOption('[data-piv-metric]', 'ms');
@@ -1665,17 +1678,17 @@ await scenario('W53', 'v0.9 features: promoted nested Grid columns, Pivot summar
   await page.locator('.pivotpanel .piv-row').first().click();
   r = await report(page, (x) => x.matches === 2);
   check.eq('clicking Pivot row drills down to matching records', r.matches, 2);
-  await page.click('[data-clear-all-filters]');
+  await page.click('.status [data-clear-all-filters]');
   await report(page, (x) => !x.query && x.stats.lines === 3);
 
   // 6. Data Quality & Duplicate Finder (`.quality-btn` -> `Filter N lines` on duplicate `id`).
-  await page.click('.quality-btn');
+  await openTool(page, 'quality');
   await page.locator('.qualitypanel').waitFor({ state: 'visible' });
   check.ok('Data quality detects duplicate primary key r2', (await page.locator('.qualitypanel').innerText()).includes('r2'));
   await page.locator('.qualitypanel [data-qfilter="0"]').click();
   await page.waitForFunction(() => document.querySelectorAll('.formatted .row.first').length === 2);
   check.eq('Quality issue filter narrows view to the 2 duplicate-id lines', await page.locator('.formatted .row.first').count(), 2);
-  await page.click('[data-clear-all-filters]');
+  await page.click('.status [data-clear-all-filters]');
   await page.waitForFunction(() => document.querySelectorAll('.formatted .row.first').length === 3);
 
   // 7. Promote Nested Path to Top-Level Grid Column (`user.name` + `Flatten 1 level`).
@@ -1728,16 +1741,15 @@ await scenario('W53', 'v0.9 features: promoted nested Grid columns, Pivot summar
   check.eq('AX data-lifecycle and data-modal attributes reflect ready idle state', await page.evaluate(() => [document.getElementById('app').dataset.lifecycle, document.getElementById('app').dataset.modal]), ['ready', 'none']);
 
   // Opening a second modal automatically closes the first modal and Escape restores focus to the trigger button.
-  await page.locator('.schema-btn').focus();
-  await page.click('.schema-btn');
+  await openTool(page, 'schema');
   r = await report(page, (x) => x.machines?.modal === 'schema');
   check.eq('machines snapshot reports schema modal', r.machines.modal, 'schema');
-  await page.click('.pivot-btn');
+  await openTool(page, 'pivot');
   r = await report(page, (x) => x.machines?.modal === 'pivot');
   check.ok('opening Pivot modal automatically closes Schema modal (no stacked modals)', (await page.locator('.schemapanel').isHidden()) && (await page.locator('.pivotpanel').isVisible()));
   await page.keyboard.press('Escape');
   r = await report(page, (x) => x.machines?.modal === null);
-  check.eq('Escape closes modal and returns focus to initial trigger button', await page.evaluate(() => document.activeElement?.classList.contains('schema-btn')), true);
+  check.eq('Escape closes modal and returns focus to initial trigger button', await page.evaluate(() => document.activeElement?.classList.contains('tools-btn')), true);
 });
 
 await scenario('W54', 'v1.0 SQL mode, 2D Cross-Tab, Charts, Schema Validation, Grid Computed/MultiSort/Footer, Go/Rust/DuckDB, Image Preview & Palette', [], async ({ page, check, shot }) => {
@@ -1753,7 +1765,7 @@ await scenario('W54', 'v1.0 SQL mode, 2D Cross-Tab, Charts, Schema Validation, G
   check.eq('v10 sample loaded', r.stats.valid, 4);
 
   // 1. Lightweight SQL Query Mode (F1) & one-click exit (IX-2)
-  await page.fill('.search input', 'SELECT service, COUNT(*) AS n, AVG(ms) AS avg_ms GROUP BY service ORDER BY avg_ms DESC');
+  await page.fill('.toolbar .search input', 'SELECT service, COUNT(*) AS n, AVG(ms) AS avg_ms GROUP BY service ORDER BY avg_ms DESC');
   r = await report(page, (x) => x.stats.lines === 2);
   check.eq('SQL GROUP BY projects 2 aggregated rows', r.stats.lines, 2);
   await page.click('[data-exit-xform]');
@@ -1761,7 +1773,7 @@ await scenario('W54', 'v1.0 SQL mode, 2D Cross-Tab, Charts, Schema Validation, G
   check.eq('Clicking Projected × exits SQL projection cleanly', r.stats.lines, 4);
 
   // 2. 2D Cross-Tab Pivot Matrix (F2)
-  await page.click('.pivot-btn');
+  await openTool(page, 'pivot');
   await page.locator('.pivotpanel').waitFor({ state: 'visible' });
   await page.selectOption('[data-piv-group]', 'service');
   await page.selectOption('[data-piv-col]', 'region');
@@ -1769,7 +1781,7 @@ await scenario('W54', 'v1.0 SQL mode, 2D Cross-Tab, Charts, Schema Validation, G
   await page.keyboard.press('Escape');
 
   // 3. Interactive Charts Explorer (F3)
-  await page.click('.charts-btn');
+  await openTool(page, 'charts');
   await page.locator('.charts-panel').waitFor({ state: 'visible' });
   await page.selectOption('[data-ch-kind]', 'scatter');
   check.ok('Scatter plot renders SVG circles', (await page.locator('.charts-panel .ch-dot').count()) >= 1);
@@ -1777,7 +1789,7 @@ await scenario('W54', 'v1.0 SQL mode, 2D Cross-Tab, Charts, Schema Validation, G
   await page.keyboard.press('Escape');
 
   // 4. JSON Schema Validation modal (F7)
-  await page.click('.validate-btn');
+  await openTool(page, 'validate');
   await page.locator('.validate-panel').waitFor({ state: 'visible' });
   await page.fill('.val-input', JSON.stringify({ type: 'object', properties: { ms: { type: 'number', maximum: 150 } } }));
   await page.click('[data-val-run]');
@@ -1801,7 +1813,7 @@ await scenario('W54', 'v1.0 SQL mode, 2D Cross-Tab, Charts, Schema Validation, G
   check.ok('Multi-column sort shows priority badges', (await page.locator('.gh .sort-ord').count()) === 2);
 
   // 6. Extended Schema Generators (Go / Rust / DuckDB / Polars) (F9)
-  await page.click('.schema-btn');
+  await openTool(page, 'schema');
   await page.click('.schemapanel [data-stab="go"]');
   check.ok('Go struct generated', (await page.locator('.schemapanel .sp-code').innerText()).includes('type V10 struct'));
   await page.click('.schemapanel [data-stab="rust"]');
@@ -1826,12 +1838,152 @@ await scenario('W54', 'v1.0 SQL mode, 2D Cross-Tab, Charts, Schema Validation, G
   await page.keyboard.press('Escape');
 });
 
+await scenario('W55', 'v1.3 Fields sidebar: profile, value and range filters, group by, add column; filter bar; random sample', [], async ({ page, check, shot }) => {
+  const rows = Array.from({ length: 240 }, (_, i) => ({
+    id: 1000 + i,
+    level: i % 12 === 0 ? 'error' : i % 4 === 0 ? 'warn' : 'info',
+    ms: i * 10,
+    user: { name: ['Ada', 'Mo', 'Lin'][i % 3] },
+    ...(i < 24 ? { note: 'first' } : {}),
+  }));
+  await open(page, 'fields.jsonl', { isJsonl: true, text: rows.map((x) => JSON.stringify(x)).join('\n') + '\n' });
+  let r = await complete(page);
+  const item = (f) => page.locator(`.flds-item[data-f="${f}"]`);
+  const value = (f, v) => item(f).locator('.flds-val', { hasText: v });
+
+  await page.click('.fields-btn');
+  await item('level').waitFor({ state: 'visible' });
+  check.eq('every field is listed in file order', await page.$$eval('.flds-item', (els) => els.map((e) => e.dataset.f)), ['id', 'level', 'ms', 'user', 'user.name', 'note']);
+  check.eq('the fill rate shows for a field that is not in every line', await item('note').locator('.flds-fill').innerText(), '10%');
+  check.eq('the search of the sidebar has the focus', await page.evaluate(() => !!document.activeElement?.closest('.flds-search')), true);
+
+  await item('level').locator('.flds-row').click();
+  check.eq('values with their share, most frequent first', await item('level').locator('.flds-vn').allInnerTexts(), ['75%', '17%', '8%']);
+  await value('level', 'warn').click();
+  r = await report(page, (x) => x.query === '.level == "warn"' && x.matches === 40);
+  await value('level', 'error').click();
+  r = await report(page, (x) => x.matches === 60);
+  check.eq('two values of one field are alternatives', r.query, '(.level == "warn" or .level == "error")');
+  await item('user.name').locator('.flds-row').click();
+  await value('user.name', 'Ada').click();
+  r = await report(page, (x) => x.query.includes('.user.name'));
+  check.eq('fields combine with and', [r.query, r.matches], ['(.level == "warn" or .level == "error") and .user.name == "Ada"', rows.filter((x) => x.level !== 'info' && x.user.name === 'Ada').length]);
+  await page.waitForFunction(() => !document.querySelector('.formatted .row.first[data-r="1"]'));
+  check.ok('only matching lines are on screen', (await page.locator('.formatted .row.first[data-r="0"]').count()) === 1);
+  await shot('Fields sidebar with value filters');
+
+  // Typing another search takes the ticks away.
+  await page.fill('.toolbar .search input', 'Lin');
+  await report(page, (x) => x.query === 'Lin');
+  await page.waitForFunction(() => document.querySelectorAll('.flds-val input:checked').length === 0);
+  check.eq('no value stays ticked for a search typed by hand', await page.locator('.flds-picked').count(), 0);
+
+  // A range from the histogram replaces that search, and Undo brings it back.
+  await item('ms').locator('.flds-row').click();
+  await item('ms').locator('[data-bin="15"]').click();
+  r = await report(page, (x) => x.query.startsWith('(.ms >='));
+  check.ok('the last bar filters the largest numbers', r.matches === 15, r.matches);
+  await page.click('.bj-toast .btn');
+  r = await report(page, (x) => x.query === 'Lin');
+  check.eq('Undo restores the search', await page.inputValue('.toolbar .search input'), 'Lin');
+  await page.fill('.toolbar .search input', '');
+  await report(page, (x) => !x.query);
+
+  // Group by opens Pivot on this field with a useful metric, not the id.
+  await item('user.name').locator('[data-act="group"]').click();
+  await page.locator('.pivotpanel').waitFor({ state: 'visible' });
+  check.eq('Pivot starts with the field and a measure', [await page.inputValue('[data-piv-group]'), await page.inputValue('[data-piv-metric]')], ['user.name', 'ms']);
+  await page.click('.pivotpanel [data-modal-x]');
+  await report(page, (x) => x.machines?.modal === null);
+  check.ok('the x in the header closes the panel', await page.locator('.pivotpanel').isHidden());
+  await openTool(page, 'pivot');
+  check.eq('Pivot from the menu groups by a category', await page.inputValue('[data-piv-group]'), 'level');
+  await page.keyboard.press('Escape');
+
+  // Random sample + bookmarks: one chip for each filter.
+  await openTool(page, 'sample');
+  await page.locator('.fb-chip').waitFor({ state: 'visible' });
+  check.ok('the sample is a quarter of a small file', (await page.locator('.fb-chip').innerText()).includes('60 lines'), await page.locator('.fb-chip').innerText());
+  await page.locator('.formatted .scroller').focus();
+  await page.keyboard.press('b');
+  await page.click('.bm-btn');
+  await page.waitForFunction(() => document.querySelectorAll('.fb-chip').length === 2);
+  await page.waitForFunction(() => document.querySelectorAll('.formatted .row.first').length === 1);
+  await shot('Filter bar');
+  await page.click('[data-fb="bookmarks"]');
+  await page.waitForFunction(() => document.querySelectorAll('.fb-chip').length === 1);
+  await page.click('[data-fb="subset"]');
+  await page.waitForFunction(() => document.querySelector('.filterbar').hidden);
+  check.ok('without filters all lines are back', (await page.locator('.formatted .row.first[data-r="1"]').count()) === 1);
+
+  // A nested field becomes a Grid column.
+  await item('user.name').locator('[data-act="column"]').click();
+  r = await report(page, (x) => x.view === 'grid');
+  check.ok('Add column shows the nested field in the Grid', r.grid.columns.some((c) => c.includes('name')), r.grid.columns);
+  await page.click('.flds-close');
+  check.eq('closing the sidebar gives the focus to its button', [await page.locator('.fields').isHidden(), await page.evaluate(() => document.activeElement?.classList.contains('fields-btn'))], [true, true]);
+});
+
+await scenario('W56', 'v1.3 toolbar in narrow views, empty states, infer schema, history and context menu values', [], async ({ page, check, shot }) => {
+  const rows = Array.from({ length: 40 }, (_, i) => ({ id: i, level: i % 2 ? 'info' : 'warn', ms: i }));
+  await open(page, 'narrow.jsonl', { isJsonl: true, text: rows.map((x) => JSON.stringify(x)).join('\n') + '\n' });
+  let r = await complete(page);
+  const toolbarRows = () => page.evaluate(() => new Set([...document.querySelectorAll('.toolbar > *')].filter((e) => e.offsetParent).map((e) => Math.round((e.getBoundingClientRect().top + e.getBoundingClientRect().height / 2) / 12))).size);
+  const overflow = () => page.evaluate(() => [...document.querySelectorAll('.toolbar button, .toolbar input')].filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth + 1).length);
+  for (const [w, want] of [[1280, 1], [1000, 2], [700, 2], [440, 2]]) {
+    await page.setViewportSize({ width: w, height: 700 });
+    await page.waitForTimeout(120);
+    check.eq(`${w}px: toolbar rows, and nothing outside the view`, [await toolbarRows(), await overflow()], [want, 0]);
+  }
+  await page.click('.tools-btn');
+  await page.click('.tools-menu [data-proxy="wrap"]');
+  check.eq('a button that does not fit works from the menu', await page.getAttribute('.wrap-btn', 'aria-pressed'), 'true');
+  await shot('Narrow view');
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // Empty state with a way out.
+  await page.fill('.toolbar .search input', 'level=nothing');
+  await report(page, (x) => x.query === 'level=nothing' && x.matches === 0);
+  await page.click('.filter-btn');
+  await page.locator('.formatted .empty').waitFor({ state: 'visible' });
+  await page.click('.formatted .empty [data-clear-all-filters]');
+  r = await report(page, (x) => !x.query);
+  check.ok('the empty state clears the filters', (await page.locator('.formatted .row.first').count()) > 5);
+
+  // Slow typing leaves one history entry.
+  for (const q of ['wa', 'war', 'warn']) {
+    await page.fill('.toolbar .search input', q);
+    await report(page, (x) => x.query === q);
+  }
+  await page.click('.hist-btn');
+  check.eq('history has the final text, not each prefix', await page.$$eval('.hist-menu [data-hq]:not(.dim)', (els) => els.map((e) => e.dataset.hq).filter((q) => 'warn'.startsWith(q))), ['warn']);
+  await page.keyboard.press('Escape');
+  await page.fill('.toolbar .search input', '');
+  await report(page, (x) => !x.query);
+
+  // The context menu names the value it filters by.
+  await page.locator('.formatted .row').nth(2).click({ button: 'right' });
+  await page.locator('.ctx-menu').waitFor({ state: 'visible' });
+  check.eq('filter entry shows path and value', await page.locator('[data-ctx="filter-eq"]').innerText(), 'Only .level = "warn"');
+  await page.keyboard.press('Escape');
+
+  // Validate starts from the schema of the data.
+  await openTool(page, 'validate');
+  await page.click('.val-results [data-val-infer]');
+  await page.locator('.val-results .empty-title', { hasText: '40' }).waitFor({ state: 'visible' });
+  check.ok('the inferred schema describes the fields', JSON.parse(await page.inputValue('.val-input')).properties?.ms !== undefined);
+});
+
 await browser.close();
 server.close();
 
 // ---------- report ----------
 
 const passed = results.filter((r) => r.pass).length;
+if (shards > 1 || process.env.ONLY) {
+  console.log(`\n${passed}/${results.length} webview scenarios passed (part of the suite).`);
+  process.exit(passed === results.length ? 0 : 1);
+}
 const summary = { suite: 'webview-e2e', when: new Date().toISOString(), chrome: CHROME, passed, failed: results.length - passed, results };
 await writeFile(`${root}test-results/web-e2e.json`, JSON.stringify(summary, null, 2));
 

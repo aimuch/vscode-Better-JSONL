@@ -118,6 +118,9 @@ export function installTooltips(root: HTMLElement): void {
     if (shown || openTimer) hide();
   };
   window.addEventListener('pointerdown', dismiss, true);
+  window.addEventListener('click', dismiss, true);
+  // A dialog or a menu that opens covers the control the tooltip belongs to.
+  new MutationObserver(dismiss).observe(root, { attributes: true, attributeFilter: ['data-modal', 'data-popover'] });
   window.addEventListener('wheel', dismiss, { capture: true, passive: true });
   window.addEventListener('scroll', dismiss, true);
   window.addEventListener('blur', release);

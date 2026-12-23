@@ -70,6 +70,8 @@ import {
   tryParse,
   type Query,
 } from './model';
+import { profileFields, sampleIds, suggestGroup, suggestMetric } from './fields';
+import { FieldsPanel } from './fieldsPanel';
 import { icon } from './icons';
 import {
   emitDuckDbSnippet,
@@ -84,7 +86,7 @@ import {
 } from './schema';
 import { executeSql, isSqlQueryText, parseSql } from './sql';
 import { SettingsPanel } from './settings';
-import { buildTimeline, detectTimeColumn, renderTimelineHtml, type TimelineData } from './timeline';
+import { buildTimeline, detectTimeColumn, formatShortTime, renderTimelineHtml, type TimelineData } from './timeline';
 import { FormattedView } from './views/formatted';
 import { GraphView } from './views/graph';
 import { GridView, promotedColId } from './views/grid';
@@ -103,6 +105,7 @@ import {
   type PopoverId,
   type QuerySyntaxMode,
 } from './stateMachines';
+import { closeX, emptyState, toast } from './ui';
 import { buildTraceWaterfall, isTraceCandidate, renderWaterfallHtml } from './waterfall';
 
 export interface View {
@@ -149,6 +152,8 @@ export interface UIState {
   timelineOpen: boolean;
   timelineRange: [number, number] | null;
   subsetFilter: { label: string; ids: Set<number> } | null;
+  /** The Fields sidebar is open. */
+  fieldsOpen: boolean;
   /** JSON Lines: stay at the end when lines are added (like tail -f). */
   follow: boolean;
   wrap: boolean;
@@ -201,6 +206,7 @@ interface DocSaved {
   bookmarkedOnly?: boolean;
   bookmarks?: number[];
   follow?: boolean;
+  fieldsOpen?: boolean;
   foldDepth?: number | null;
   folds?: [number, string[]][];
   grid?: {
@@ -227,6 +233,25 @@ interface SavedStore extends Partial<DocSaved> {
 const MAX_SAVED_DOCS = 15;
 const MAX_QUERY_HISTORY = 20;
 const MAX_PROJECTED_ROWS = 100_000;
+const SAMPLE_SIZE = 100;
+
+/** Toolbar layouts from narrow to wide: `mini` and `tiny` move more buttons into the Analyze menu. */
+const TOOLBAR_LAYOUTS: [name: string, below: number][] = [
+  ['tiny', 520],
+  ['mini', 820],
+  ['compact', 1080],
+  ['medium', 1440],
+];
+
+/** An entry of the Analyze menu; the command palette lists the same ones. */
+interface Tool {
+  id: string;
+  group: string;
+  icon: string;
+  label: string;
+  text: string;
+  run: () => void;
+}
 
 /** Above this size a search runs in time slices, so the view stays responsive. */
 const SYNC_SEARCH_BYTES = 16 * 1024 * 1024;
@@ -344,6 +369,8 @@ export class App {
   private queryHistory: string[] = [];
   private savedQueries: string[] = [];
   private histCursor = -1;
+  /** The newest history entry while the user is still typing it: the next keystrokes replace it. */
+  private histDraft = '';
   private subsetRev = 0;
   private redactExports = false;
   private acFields: FieldInfo[] = [];
@@ -357,6 +384,11 @@ export class App {
   private validateModal: SchemaValidateModal | undefined;
   private paletteModal: CommandPaletteModal | undefined;
   private toolbarResize: ResizeObserver | undefined;
+  private fieldsPanel: FieldsPanel | undefined;
+  private filterBar!: HTMLElement;
+  private filterBarSig = '';
+  /** The search text that the Fields sidebar wrote last. */
+  private facetQuery = '';
   private timelineModelRef: unknown;
   private timelineModelRev = -1;
   private timelineBrushStart = -1;
@@ -576,6 +608,7 @@ export class App {
 
   post(msg: WebviewMessage): void {
     vscode.postMessage(msg);
+    if (msg.type === 'copy') toast(t('Copied to clipboard'), { icon: 'copy' });
   }
 
   /** The folds of record r, for reading. It does not create an entry. */
@@ -896,6 +929,7 @@ export class App {
       timelineOpen: false,
       timelineRange: null,
       subsetFilter: null,
+      fieldsOpen: old.fieldsOpen ?? prev?.fieldsOpen ?? false,
       follow: !!old.follow,
       wrap: old.wrap !== undefined ? old.wrap : config.wrap,
       active: old.active !== undefined ? (model.loading ? old.active : Math.min(old.active, last)) : 0,
@@ -1561,7 +1595,7 @@ export class App {
     const hasFilter = !!this.query.text || this.hasGlobalRowFilter();
     let previewEdits: { line: number; original: string; text: string }[] = [];
     panel.innerHTML = `
-      <div class="ep-head"><span class="ep-title">${icon('wand', 14)} ${esc(t('Batch jq rewrite'))}</span><span class="ep-err" role="alert"></span></div>
+      <div class="ep-head"><span class="ep-title">${icon('wand', 14)} ${esc(t('Batch jq rewrite'))}</span><span class="ep-err" role="alert"></span>${closeX()}</div>
       <div class="batch-bar">
         <input type="text" class="batch-expr mono" spellcheck="false" placeholder="${esc(t('jq expression (for example: .level |= ascii_upcase or del(.debug))'))}" aria-label="${esc(t('Batch jq rewrite'))}">
         ${hasFilter ? `<label class="batch-scope"><input type="checkbox" data-bscope checked> ${esc(t('Show only matching lines'))}</label>` : ''}
@@ -1697,7 +1731,7 @@ export class App {
       if (!rawLine) return;
       this.activateModal('inspector');
       panel.innerHTML = `
-        <div class="ep-head"><span class="ep-title">${esc(t('Value inspector'))}</span><span class="dim">${esc(t('Line {0}', r + 1))}</span></div>
+        <div class="ep-head"><span class="ep-title">${esc(t('Value inspector'))}</span><span class="dim">${esc(t('Line {0}', r + 1))}</span>${closeX()}</div>
         <pre class="val-body mono" tabindex="0">${esc(rawLine)}</pre>
         <div class="ep-actions"><button class="btn primary vp-copy">${esc(t('Copy'))}</button><button class="btn vp-close">${esc(t('Close'))} <kbd>Esc</kbd></button></div>`;
       panel.hidden = false;
@@ -1824,7 +1858,7 @@ export class App {
                 .join('')}</div>`
             : ''
         }
-      </div>
+${closeX()}      </div>
       <div class="vp-host"></div>
       <div class="ep-actions">
         <button class="btn primary vp-copy">${icon('copy', 12)}${esc(t('Copy'))}</button>
@@ -1945,7 +1979,7 @@ export class App {
           <button role="tab" class="seg-btn sub" data-stab="duckdb">DuckDB</button>
           <button role="tab" class="seg-btn sub" data-stab="polars">Polars</button>
         </div>
-      </div>
+${closeX()}      </div>
       <pre class="val-body mono sp-code" tabindex="0"></pre>
       <div class="ep-actions">
         <button class="btn primary sp-copy">${icon('copy', 12)}${esc(t('Copy'))}</button>
@@ -1994,7 +2028,7 @@ export class App {
   ): void {
     const menu = this.root.querySelector('.ctx-menu') as HTMLElement;
     const m = this.model;
-    const items: { id: string; label: string; sepBefore?: boolean }[] = [];
+    const items: { id: string; icon: string; label: string; key?: string; danger?: boolean; sepBefore?: boolean }[] = [];
     const pathKey = ctx.path.reduce<string>((acc, seg) => childKey(acc, seg), '');
     const unpackable = typeof ctx.value === 'string' && ctx.value.length <= 262_144 && tryUnpackJsonString(ctx.value) !== undefined;
     const alreadyUnpacked = this.unpackedOf(ctx.record).has(pathKey);
@@ -2003,62 +2037,66 @@ export class App {
     const convTarget = detectConversation(ctx.value) ?? (ctx.path.length === 0 ? detectConversation(rootForCtx) : undefined);
 
     if (ctx.hasValue || (m.isJsonl && ctx.record < m.count)) {
-      items.push({ id: 'inspect', label: t('Inspect value') });
+      items.push({ id: 'inspect', icon: 'inspect', label: t('Inspect value') });
     }
     if (convTarget) {
-      items.push({ id: 'chat', label: t('Open conversation view') });
+      items.push({ id: 'chat', icon: 'chat', label: t('Open conversation view') });
     }
     if ((unpackable || alreadyUnpacked) && (this.state.view === 'formatted' || this.state.view === 'grid')) {
-      items.push({ id: 'unpack', label: t(alreadyUnpacked ? 'Fold unpacked JSON' : 'Unpack JSON') });
+      items.push({ id: 'unpack', icon: 'schema', label: t(alreadyUnpacked ? 'Fold unpacked JSON' : 'Unpack JSON') });
     }
     if (ctx.hasValue && ctx.value !== undefined) {
-      items.push({ id: 'copy-raw', label: t('Copy raw value') });
-      items.push({ id: 'copy-json', label: t('Copy as JSON') });
-      items.push({ id: 'copy-redacted', label: t('Copy redacted JSON') });
+      items.push({ id: 'copy-raw', icon: 'copy', label: t('Copy raw value'), sepBefore: true });
+      items.push({ id: 'copy-json', icon: 'copy', label: t('Copy as JSON') });
+      items.push({ id: 'copy-redacted', icon: 'shield', label: t('Copy redacted JSON') });
     } else if (m.isJsonl && ctx.record < m.count) {
-      items.push({ id: 'copy-line', label: t('Copy the raw line') });
-      items.push({ id: 'copy-redacted', label: t('Copy redacted JSON') });
+      items.push({ id: 'copy-line', icon: 'copy', label: t('Copy the raw line'), sepBefore: true });
+      items.push({ id: 'copy-redacted', icon: 'shield', label: t('Copy redacted JSON') });
     }
     if (ctx.path.length > 0) {
-      items.push({ id: 'copy-jpath', label: t('Copy JSONPath'), sepBefore: true });
-      items.push({ id: 'copy-jq', label: t('Copy jq path') });
+      items.push({ id: 'copy-jpath', icon: 'path', label: t('Copy JSONPath') });
+      items.push({ id: 'copy-jq', icon: 'path', label: t('Copy jq path') });
       const canPromote = (m.isJsonl || (rootForCtx !== undefined && isArr(rootForCtx))) && ctx.path.length >= 2;
       if (canPromote) {
         const promId = promotedColId(ctx.path);
         const alreadyProm = this.state.grid.promotedCols.includes(promId);
-        items.push({ id: 'promote-col', label: t(alreadyProm ? 'Remove Grid column' : 'Add as Grid column') });
+        items.push({ id: 'promote-col', icon: 'columns', label: t(alreadyProm ? 'Remove Grid column' : 'Add as Grid column') });
       }
       if (m.isJsonl && ctx.hasValue && ctx.value !== undefined && !isContainer(ctx.value)) {
         const jqP = pathToJq(ctx.path);
-        items.push({ id: 'filter-eq', label: t('Filter: {0} = value', jqP) });
-        items.push({ id: 'filter-neq', label: t('Filter: {0} != value', jqP) });
+        const raw = ctx.value instanceof RawNum ? ctx.value.src : JSON.stringify(ctx.value);
+        const shown = raw.length > 26 ? raw.slice(0, 25) + '…' : raw;
+        items.push({ id: 'filter-eq', icon: 'filter', label: t('Only {0} = {1}', jqP, shown), sepBefore: true });
+        items.push({ id: 'filter-neq', icon: 'filter-off', label: t('Hide {0} = {1}', jqP, shown) });
         if (isTraceCandidate(ctx.path, ctx.value)) {
-          items.push({ id: 'trace', label: t('Trace call flow') });
+          items.push({ id: 'trace', icon: 'waterfall', label: t('Trace call flow') });
         }
       }
     }
     if (m.isJsonl && !this.isProjected && ctx.record < m.count) {
-      items.push({ id: 'bookmark', label: t('Toggle bookmark (B)'), sepBefore: true });
+      items.push({ id: 'bookmark', icon: 'bookmark', label: t('Toggle Bookmark'), key: 'B', sepBefore: true });
       if (!this.readOnly) {
-        items.push({ id: 'edit', label: t('Edit record') });
-        items.push({ id: 'insert', label: t('Insert line below') });
-        items.push({ id: 'dup', label: t('Duplicate line') });
+        items.push({ id: 'edit', icon: 'edit', label: t('Edit record'), key: this.state.view === 'formatted' ? '↵' : undefined });
+        items.push({ id: 'insert', icon: 'plus', label: t('Insert line below') });
+        items.push({ id: 'dup', icon: 'copy', label: t('Duplicate line') });
         const delCount = this.state.selected.has(ctx.record) && this.state.selected.size > 1 ? this.state.selected.size : 1;
         items.push({
           id: 'del',
+          icon: 'trash',
+          danger: true,
           label: delCount > 1 ? t('Delete {0} selected lines', delCount.toLocaleString()) : t('Delete line'),
         });
       }
     }
     if (this.canRevealSource && ctx.record < m.count) {
-      items.push({ id: 'reveal', label: t('Reveal in editor'), sepBefore: true });
+      items.push({ id: 'reveal', icon: 'goto', label: t('Reveal in editor'), sepBefore: true });
     }
     if (!items.length) return;
 
     menu.innerHTML = items
       .map(
         (it) =>
-          `${it.sepBefore ? '<div class="menu-sep" role="separator"></div>' : ''}<button class="menu-item" role="menuitem" data-ctx="${it.id}">${esc(it.label)}</button>`,
+          `${it.sepBefore ? '<div class="menu-sep" role="separator"></div>' : ''}<button class="menu-item${it.danger ? ' danger' : ''}" role="menuitem" data-ctx="${it.id}">${icon(it.icon, 13)}<span>${esc(it.label)}</span>${it.key ? `<kbd>${esc(it.key)}</kbd>` : ''}</button>`,
       )
       .join('');
     this.onPopoverOpened('ctx-menu');
@@ -2203,31 +2241,66 @@ export class App {
     this.stateChanged();
   }
 
+  /** The analysis tools that make sense for this document right now. */
+  private tools(): Tool[] {
+    const m = this.model;
+    const rows = m.isJsonl ? m.valid > 0 : m.value(0) !== undefined && isArr(m.value(0) as JVal);
+    const out: Tool[] = [];
+    const add = (when: boolean, tool: Tool) => {
+      if (when) out.push(tool);
+    };
+    const explore = t('Explore');
+    const schema = t('Schema');
+    const change = t('Change & compare');
+    add(rows, { id: 'pivot', group: explore, icon: 'pivot', label: t('Pivot & Group By'), text: t('Group by a field and aggregate a number'), run: () => this.openPivotPanel() });
+    add(rows, { id: 'charts', group: explore, icon: 'charts', label: t('Charts explorer'), text: t('Time series, bars and scatter plots'), run: () => this.openChartsModal() });
+    add(m.isJsonl && m.count > 0, { id: 'quality', group: explore, icon: 'shield', label: t('Data quality & duplicates'), text: t('Duplicates, mixed types and missing fields'), run: () => this.openQualityPanel() });
+    add(m.isJsonl && !this.isProjected && m.valid > 1, { id: 'sample', group: explore, icon: 'dice', label: t('Random sample'), text: t('Look at a few random lines of the current rows'), run: () => this.showRandomSample() });
+    add(m.valid > 0, { id: 'validate', group: schema, icon: 'check-doc', label: t('Validate JSON Schema'), text: t('Find the records that break a schema'), run: () => this.openValidateModal() });
+    add(m.valid > 0, { id: 'schema', group: schema, icon: 'schema', label: t('Generate types / schema'), text: 'TypeScript · Pydantic · Zod · Go · Rust · DuckDB', run: () => this.openSchemaGenerator() });
+    add(m.isJsonl && !this.readOnly, { id: 'wand', group: change, icon: 'wand', label: t('Batch rewrite with jq…'), text: t('Change many lines at once, with a preview'), run: () => this.openBatchRewrite() });
+    add(true, { id: 'filediff', group: change, icon: 'diff-files', label: t('Compare with file…'), text: t('Added, removed and changed records'), run: () => this.post({ type: 'compareWithFile' }) });
+    return out;
+  }
+
   private openPaletteModal(): void {
     const mac = navigator.platform.includes('Mac');
     const mod = mac ? '⌘' : 'Ctrl+';
+    const s = this.state;
+    const m = this.model;
+    const press = (sel: string) => () => (this.toolbar.querySelector(sel) as HTMLElement | null)?.click();
+    const usable = (sel: string) => (this.toolbar.querySelector(sel) as HTMLElement | null)?.hidden === false;
     const cmds: PaletteCommand[] = [
-      { id: 'view-formatted', category: t('View'), label: t('Formatted'), run: () => this.setView('formatted') },
-      { id: 'view-grid', category: t('View'), label: t('Grid'), run: () => this.setView('grid') },
-      { id: 'view-graph', category: t('View'), label: t('Graph'), run: () => this.setView('graph') },
-      { id: 'pivot', category: t('Analyze'), label: t('Pivot & Group By'), run: () => this.openPivotPanel() },
-      { id: 'charts', category: t('Analyze'), label: t('Charts explorer'), run: () => this.openChartsModal() },
-      { id: 'quality', category: t('Analyze'), label: t('Data quality & duplicates'), run: () => this.openQualityPanel() },
-      { id: 'validate', category: t('Schema'), label: t('Validate JSON Schema'), run: () => this.openValidateModal() },
-      { id: 'schema', category: t('Schema'), label: t('Generate types / schema'), run: () => this.openSchemaGenerator() },
-      { id: 'batch', category: t('Edit'), label: t('Batch rewrite with jq…'), run: () => this.openBatchRewrite() },
-      { id: 'filediff', category: t('Compare'), label: t('Compare with file…'), run: () => this.post({ type: 'compareWithFile' }) },
-      { id: 'goto', category: t('Navigate'), label: t('Go to line, % or time…'), shortcut: `${mod}G`, run: () => this.openGotoBox() },
-      { id: 'wrap', category: t('View'), label: t('Toggle Word Wrap'), shortcut: mac ? '⌥Z' : 'Alt+Z', run: () => this.setWrap(!this.state.wrap) },
-      { id: 'bookmark', category: t('Navigate'), label: t('Toggle Bookmark'), shortcut: 'B', run: () => this.toggleBookmark(this.state.active) },
-      { id: 'search', category: t('Search'), label: t('Focus Search Box'), shortcut: `${mod}F`, run: () => (this.toolbar.querySelector('.search input') as HTMLInputElement | null)?.focus() },
-      { id: 'settings', category: t('Settings'), label: t('Settings'), run: () => this.settings?.toggle() },
+      ...VIEWS.map((v) => ({ id: `view-${v.id}`, icon: v.id, category: t('View'), label: t(v.label), run: () => this.setView(v.id) })),
     ];
+    const add = (when: boolean, c: PaletteCommand) => {
+      if (when) cmds.push(c);
+    };
+    const view = t('View');
+    add(m.isJsonl, { id: 'fields', icon: 'fields', category: view, label: t('Toggle Fields sidebar'), run: () => this.toggleFields() });
+    add(s.view === 'formatted' && m.isJsonl, { id: 'mode', icon: 'formatted', category: view, label: s.expandMode === 'focus' ? t('Expand all lines') : t('Focus on the selected lines'), run: () => this.setExpandMode(s.expandMode === 'focus' ? 'all' : 'focus') });
+    add(s.view !== 'graph', { id: 'wrap', icon: 'wrap', category: view, label: t('Toggle Word Wrap'), shortcut: mac ? '⌥Z' : 'Alt+Z', run: () => this.setWrap(!s.wrap) });
+    add(usable('.timeline-btn'), { id: 'timeline', icon: 'timeline', category: view, label: t('Toggle timeline'), run: press('.timeline-btn') });
+    add(usable('.follow-btn'), { id: 'follow', icon: 'follow', category: view, label: t('Follow the end of the file'), run: press('.follow-btn') });
+    for (const x of this.tools()) cmds.push({ id: x.id, icon: x.icon, category: x.group, label: x.label, keywords: x.text, run: x.run });
+    const nav = t('Navigate');
+    add(true, { id: 'search', icon: 'search', category: nav, label: t('Focus Search Box'), shortcut: `${mod}F`, run: () => (this.toolbar.querySelector('.search input') as HTMLInputElement | null)?.focus() });
+    add(m.isJsonl, { id: 'goto', icon: 'goto', category: nav, label: t('Go to line, % or time…'), shortcut: `${mod}G`, run: () => this.openGotoBox() });
+    add(m.errors > 0, { id: 'next-error', icon: 'warning', category: nav, label: t('Go to the next error'), run: () => this.nextError() });
+    add(m.isJsonl && !this.isProjected, { id: 'bookmark', icon: 'bookmark', category: nav, label: t('Toggle Bookmark'), shortcut: 'B', run: () => this.toggleBookmark(s.active) });
+    add(s.bookmarks.size > 0, { id: 'bookmark-next', icon: 'bookmark', category: nav, label: t('Next bookmark'), shortcut: ']', run: () => this.stepBookmark(1) });
+    add(this.anyFilterActive(), { id: 'clear-filters', icon: 'filter-off', category: nav, label: t('Clear all filters'), run: () => this.clearAllActiveFilters() });
+    const file = t('File');
+    add(usable('.export-btn'), { id: 'export', icon: 'download', category: file, label: t('Export rows'), run: () => this.toggleExportMenu() });
+    add(usable('.compare-btn'), { id: 'compare', icon: 'compare', category: file, label: t('Compare the two selected lines'), run: () => this.openCompare() });
+    add(usable('.open-text'), { id: 'open-text', icon: 'file-code', category: file, label: t('Open as text'), run: () => this.post({ type: 'openAsText' }) });
+    add(true, { id: 'settings', icon: 'gear', category: file, label: t('Settings'), run: () => this.settings?.toggle() });
     this.activateModal('palette');
     this.paletteModal?.open(cmds);
     this.stateChanged();
   }
 
+  /** The Analyze menu. In a narrow view it also holds the toolbar buttons that do not fit. */
   private toggleToolsMenu(): void {
     const menu = this.root.querySelector('.tools-menu') as HTMLElement | null;
     if (!menu) return;
@@ -2237,19 +2310,148 @@ export class App {
       return;
     }
     this.onPopoverOpened('tools-menu');
-    menu.innerHTML = `
-      <button class="menu-item" role="menuitem" data-tool="pivot">${icon('pivot', 13)}<span>${esc(t('Pivot & Group By'))}</span></button>
-      <button class="menu-item" role="menuitem" data-tool="charts">${icon('charts', 13)}<span>${esc(t('Charts explorer'))}</span></button>
-      <button class="menu-item" role="menuitem" data-tool="quality">${icon('shield', 13)}<span>${esc(t('Data quality & duplicates'))}</span></button>
-      <button class="menu-item" role="menuitem" data-tool="validate">${icon('check-doc', 13)}<span>${esc(t('Validate JSON Schema'))}</span></button>
-      <button class="menu-item" role="menuitem" data-tool="schema">${icon('schema', 13)}<span>${esc(t('Generate types / schema'))}</span></button>
-      <button class="menu-item" role="menuitem" data-tool="wand">${icon('wand', 13)}<span>${esc(t('Batch rewrite with jq…'))}</span></button>
-      <button class="menu-item" role="menuitem" data-tool="filediff">${icon('diff-files', 13)}<span>${esc(t('Compare with file…'))}</span></button>
-      <button class="menu-item" role="menuitem" data-tool="palette">${icon('command', 13)}<span>${esc(t('Command palette & shortcuts'))}</span></button>`;
+    let group = '';
+    const parts = this.tools().map((x) => {
+      const head = x.group === group ? '' : `<div class="menu-head">${esc(x.group)}</div>`;
+      group = x.group;
+      return `${head}<button class="menu-item tool-item" role="menuitem" data-tool="${x.id}">${icon(x.icon, 14)}<span class="tool-txt"><span>${esc(x.label)}</span><span class="dim">${esc(x.text)}</span></span></button>`;
+    });
+    if (this.root.dataset.width === 'mini' || this.root.dataset.width === 'tiny') {
+      const more = [...this.toolbar.querySelectorAll<HTMLButtonElement>('.tb-fold')].filter((b) => !b.hidden);
+      if (more.length) parts.push(`<div class="menu-head">${esc(t('View'))}</div>`);
+      for (const b of more) {
+        const on = b.getAttribute('aria-pressed') === 'true';
+        parts.push(
+          `<button class="menu-item" role="menuitem" data-proxy="${esc(b.dataset.fold2 ?? '')}">${b.innerHTML}<span>${esc(b.getAttribute('aria-label') ?? '')}</span>${on ? `<span class="menu-on">${icon('check', 12)}</span>` : ''}</button>`,
+        );
+      }
+    }
+    menu.innerHTML = parts.join('');
     menu.hidden = false;
     const btn = this.toolbar.querySelector('.tools-btn') as HTMLElement | null;
     if (btn) this.placeMenuBelow(btn, menu);
     (menu.querySelector('button') as HTMLElement | null)?.focus();
+  }
+
+  // ---------- Fields sidebar, random sample, active filters ----------
+
+  toggleFields(on = !this.state.fieldsOpen): void {
+    this.state.fieldsOpen = on;
+    this.paintChrome();
+    this.activeView.refresh();
+    if (on) this.fieldsPanel?.focusSearch();
+    else (this.toolbar.querySelector('.fields-btn') as HTMLElement).focus({ preventScroll: true });
+    this.stateChanged();
+  }
+
+  /** Runs the filter of the Fields sidebar: jq in the search box, only matching lines on screen. */
+  private applyFacetQuery(q: string): void {
+    const s = this.state;
+    if (s.query.trim() && s.query !== this.facetQuery) {
+      const before = s.query;
+      const flags = { regex: s.regex, literal: s.literal, filterOnly: s.filterOnly };
+      toast(t('The search was replaced'), {
+        icon: 'search',
+        action: {
+          label: t('Undo'),
+          run: () => {
+            Object.assign(s, flags);
+            this.setSearchText(before);
+            this.setQuery(before);
+          },
+        },
+      });
+    }
+    this.facetQuery = q;
+    s.regex = s.literal = s.sqlMode = false;
+    s.filterOnly = true;
+    this.setSearchText(q);
+    this.setQuery(q);
+  }
+
+  private setSearchText(q: string): void {
+    const input = this.toolbar.querySelector('.search input') as HTMLInputElement | null;
+    if (input) input.value = q;
+  }
+
+  /** A random sample of the rows on screen, as a filter: every view, the tools and Export use it. */
+  private showRandomSample(): void {
+    const s = this.state;
+    if (s.subsetFilter?.label === t('Random sample')) {
+      // A second sample is drawn from the same rows, not from the first sample.
+      s.subsetFilter = null;
+      this.subsetRev++;
+      if (s.view === 'grid') this.activeView.render();
+    }
+    const ids: number[] = [];
+    for (const r of this.visibleRecordPairsIter()) ids.push(r.line);
+    // Small files: a quarter of the rows, so a sample never is the whole file.
+    const pick = sampleIds(ids, Math.min(SAMPLE_SIZE, Math.max(5, Math.ceil(ids.length / 4))));
+    if (!pick.length) return;
+    s.subsetFilter = { label: t('Random sample'), ids: new Set(pick) };
+    this.subsetRev++;
+    this.activeView.render();
+    this.selectRecord(pick[0]);
+    this.activeView.onActiveChanged(true);
+    this.paintChrome();
+    this.stateChanged();
+    toast(t('{0} random lines of {1}', pick.length.toLocaleString(), ids.length.toLocaleString()), {
+      icon: 'dice',
+      action: { label: t('Draw again'), run: () => this.showRandomSample() },
+    });
+  }
+
+  private anyFilterActive(): boolean {
+    const s = this.state;
+    return (
+      (s.filterOnly && !!this.query.text) ||
+      this.hasGlobalRowFilter() ||
+      (s.view === 'grid' && (this.views.grid as GridView).hasActiveColumnFilters())
+    );
+  }
+
+  /** One removable chip for each filter besides the search (shadcn faceted filter badges). */
+  private paintFilterBar(): void {
+    const s = this.state;
+    const chips: { id: string; icon: string; label: string; text: string }[] = [];
+    if (s.bookmarkedOnly) chips.push({ id: 'bookmarks', icon: 'bookmark', label: t('Bookmarks'), text: s.bookmarks.size.toLocaleString() });
+    if (s.timelineRange) {
+      const td = this.ensureTimelineData();
+      const span = td ? td.maxMs - td.minMs : 0;
+      chips.push({ id: 'time', icon: 'timeline', label: t('Time'), text: s.timelineRange.map((x) => formatShortTime(x, span)).join(' – ') });
+    }
+    if (s.subsetFilter) chips.push({ id: 'subset', icon: 'filter', label: s.subsetFilter.label, text: t('{0} lines', s.subsetFilter.ids.size.toLocaleString()) });
+    if (s.view === 'grid') for (const c of (this.views.grid as GridView).columnFilterChips()) chips.push({ id: `col:${c.col}`, icon: 'columns', label: c.label, text: c.text });
+    if (chips.length && s.query.trim() && (s.filterOnly || s.view === 'grid') && !this.isProjected) chips.unshift({ id: 'query', icon: 'search', label: t('Search'), text: s.query.trim() });
+    const sig = JSON.stringify(chips);
+    if (sig === this.filterBarSig) return;
+    this.filterBarSig = sig;
+    this.filterBar.hidden = !chips.length;
+    this.filterBar.innerHTML = chips.length
+      ? `<span class="dim fb-lead">${esc(t('Filters'))}</span>${chips
+          .map(
+            (c) =>
+              `<span class="fb-chip">${icon(c.icon, 11)}<span class="fb-label">${esc(c.label)}</span><span class="fb-text" title="${esc(c.text)}">${esc(c.text)}</span><button data-fb="${esc(c.id)}" aria-label="${esc(t('Remove filter {0}', c.label))}">${icon('close', 10)}</button></span>`,
+          )
+          .join('')}`
+      : '';
+  }
+
+  private removeFilter(id: string): void {
+    const s = this.state;
+    if (id === 'bookmarks') s.bookmarkedOnly = false;
+    else if (id === 'time') s.timelineRange = null;
+    else if (id === 'subset') {
+      s.subsetFilter = null;
+      this.subsetRev++;
+    } else if (id === 'query') {
+      this.setSearchText('');
+      this.setQuery('');
+    } else if (id.startsWith('col:')) s.grid.filters.delete(id.slice(4));
+    this.paintTimeline();
+    this.activeView.render();
+    this.paintChrome();
+    this.stateChanged();
   }
 
   private visibleValuesIter(): Iterable<JVal> {
@@ -2291,16 +2493,20 @@ export class App {
     };
   }
 
-  private openPivotPanel(): void {
+  private openPivotPanel(group?: string): void {
     const panel = this.root.querySelector('.pivotpanel') as HTMLElement;
     const paths = discoverFieldPaths(this.visibleValuesIter());
     if (!paths.length) return;
     this.activateModal('pivot');
-    let groupStr = paths[0].label;
+    const fields = profileFields(this.visibleValuesIter()).filter((f) => paths.some((p) => p.label === f.label));
+    const sampleSize = Math.max(1, ...fields.map((f) => f.count));
+    if (group && !paths.some((p) => p.label === group)) paths.push({ path: parsePath(group) ?? [group], label: group, isNumeric: false, count: 0 });
+    let groupStr = group ?? suggestGroup(fields, sampleSize)?.label ?? paths[0].label;
     let colStr = '';
-    let metricStr = paths.find((p) => p.isNumeric && p.label !== groupStr)?.label ?? '';
+    let metricStr =
+      suggestMetric(fields.filter((f) => f.label !== groupStr), sampleSize)?.label ?? paths.find((p) => p.isNumeric && p.label !== groupStr)?.label ?? '';
     let sortBy: 'count' | 'sum' | 'avg' | 'group' = 'count';
-    let lastRes = computePivot(this.visibleValuesIter(), paths[0].path, metricStr ? (parsePath(metricStr) ?? null) : null, sortBy);
+    let lastRes = computePivot(this.visibleValuesIter(), parsePath(groupStr) ?? [groupStr], metricStr ? (parsePath(metricStr) ?? null) : null, sortBy);
     let lastXtab: CrossTabResult | null = null;
 
     const groupOpts = paths.map((p) => `<option value="${esc(p.label)}">${esc(p.label)}</option>`).join('');
@@ -2311,7 +2517,7 @@ export class App {
       <div class="ep-head">
         <span class="ep-title">${icon('pivot', 14)} ${esc(t('Pivot & Group By'))}</span>
         <span class="dim piv-meta"></span>
-      </div>
+${closeX()}      </div>
       <div class="batch-bar piv-controls">
         <label class="piv-ctl"><span>${esc(t('Group by'))}</span><select data-piv-group>${groupOpts}</select></label>
         <label class="piv-ctl"><span>${esc(t('Columns (2D)'))}</span><select data-piv-col>${colOpts}</select></label>
@@ -2336,6 +2542,8 @@ export class App {
     const gSel = panel.querySelector('[data-piv-group]') as HTMLSelectElement;
     const cSel = panel.querySelector('[data-piv-col]') as HTMLSelectElement;
     const mSel = panel.querySelector('[data-piv-metric]') as HTMLSelectElement;
+
+    gSel.value = groupStr;
 
     const recompute = () => {
       const gp = parsePath(groupStr) ?? [groupStr];
@@ -2445,13 +2653,13 @@ export class App {
             </div>`,
           )
           .join('')
-      : `<div class="empty-note">${esc(t('All {0} records look clean.', rep.scannedRecords.toLocaleString()))}</div>`;
+      : emptyState({ icon: 'circle-check', title: t('All {0} records look clean.', rep.scannedRecords.toLocaleString()), text: t('No duplicates, mixed types or missing fields.') });
 
     panel.innerHTML = `
       <div class="ep-head">
         <span class="ep-title">${icon('shield', 14)} ${esc(t('Data quality & duplicates'))}</span>
         <label class="piv-ctl"><span>${esc(t('Primary key'))}</span><select data-qual-key>${keyOpts}</select></label>
-      </div>
+${closeX()}      </div>
       <div class="val-body dec-list">${cards}</div>
       <div class="ep-actions">
         <button class="btn qual-close">${esc(t('Close'))} <kbd>Esc</kbd></button>
@@ -2556,7 +2764,7 @@ export class App {
               return `<tr class="${cls}"><td><span class="badge">${esc(badgeLbl)}</span>${evalBtn}</td><td class="mono">${esc(en.keyLabel)}</td><td class="mono">${esc(leftCell)}</td><td class="mono">${esc(rightCell)}</td></tr>`;
             })
             .join('')}</tbody></table>`
-        : `<div class="empty-note">${esc(t('No differences between the two files.'))}</div>`;
+        : emptyState({ icon: 'circle-check', title: t('No differences between the two files.') });
 
       panel.innerHTML = `
         <div class="ep-head">
@@ -2564,7 +2772,7 @@ export class App {
           <span class="dim mono">${esc(this.doc.fileName)} ↔ ${esc(otherName)}</span>
           <div class="spring"></div>
           <label class="piv-ctl"><span>${esc(t('Align by'))}</span><select data-fd-align>${alignOpts}</select></label>
-        </div>
+${closeX()}        </div>
         <div class="batch-bar fd-bar">
           <div class="seg" role="tablist">
             <button role="tab" class="seg-btn sub${tabFilter === 'all' ? ' on' : ''}" data-fdtab="all">${esc(t('All'))} (${res.added + res.removed + res.modified})</button>
@@ -2648,12 +2856,12 @@ export class App {
               `<tr class="cmp-${en.kind === 'added' ? 'add' : en.kind === 'removed' ? 'del' : 'chg'}"><td><span class="badge">${esc(en.kind)}</span></td><td class="mono">${esc(en.keyLabel)}</td><td class="mono">${esc((en.leftText ?? '–').slice(0, 200))}</td><td class="mono">${esc((en.rightText ?? '–').slice(0, 200))}</td></tr>`,
           )
           .join('')}</tbody></table>`
-      : `<div class="empty-note">${esc(t('No differences between the two files.'))}</div>`;
+      : emptyState({ icon: 'circle-check', title: t('No differences between the two files.') });
     panel.innerHTML = `
       <div class="ep-head">
         <span class="ep-title">${icon('diff-files', 14)} ${esc(t('Dataset comparison'))} <span class="badge">${esc(t('Streaming'))}</span></span>
         <span class="dim mono">${esc(this.doc.fileName)} ↔ ${esc(msg.otherName)}</span>
-      </div>
+${closeX()}      </div>
       <div class="batch-bar fd-bar">
         <span>+${esc(t('Added'))}: <strong>${msg.added.toLocaleString()}</strong></span>
         <span>-${esc(t('Removed'))}: <strong>${msg.removed.toLocaleString()}</strong></span>
@@ -2691,7 +2899,7 @@ export class App {
         <span class="ep-title">${icon('waterfall', 14)} ${esc(t('Trace waterfall'))}</span>
         <span class="mono">${esc(pathToJq(path))} = ${esc(wf.traceValue)}</span>
         <span class="dim">${esc(spanInfo)}</span>
-      </div>
+${closeX()}      </div>
       <div class="cmp-scroll">${renderWaterfallHtml(wf)}</div>
       <div class="ep-actions">
         <button class="btn primary wf-filter">${icon('filter', 12)}${esc(t('Filter to trace'))}</button>
@@ -3210,40 +3418,28 @@ export class App {
             : m.count - m.blank;
     const sel = m.isJsonl ? [...this.state.selected].filter((r) => r < m.count && !m.isBlank(r)).length : 0;
     const what = grid || this.query.text || this.hasGlobalRowFilter() ? t('{0} rows on screen', rows.toLocaleString()) : t('All {0} rows', rows.toLocaleString());
-    const items: [string, string][] = [
-      ['copy:tsv', t('Copy {0} as TSV (Excel / Sheets)', what)],
-      ['rows:jsonl', t('{0} as JSON Lines…', what)],
-      ['rows:csv', t('{0} as CSV…', what)],
-      ['rows:tsv', t('{0} as TSV…', what)],
-      ['rows:json', t('{0} as JSON array…', what)],
-      ['rows:md', t('{0} as Markdown table…', what)],
-      ['rows:sql', t('{0} as SQL…', what)],
+    const formats: [string, string, string, string][] = [
+      ['jsonl', 'JSON Lines', '{0} as JSON Lines…', '{0} selected lines as JSON Lines…'],
+      ['csv', 'CSV', '{0} as CSV…', '{0} selected lines as CSV…'],
+      ['tsv', 'TSV', '{0} as TSV…', '{0} selected lines as TSV…'],
+      ['json', t('JSON array'), '{0} as JSON array…', '{0} selected lines as JSON array…'],
+      ['md', 'Markdown', '{0} as Markdown table…', '{0} selected lines as Markdown table…'],
+      ['sql', 'SQL', '{0} as SQL…', '{0} selected lines as SQL…'],
     ];
-    if (sel > 0) {
-      if (sel === 1) {
-        items.push(
-          ['selected:jsonl', t('1 selected line as JSON Lines…')],
-          ['selected:csv', t('1 selected line as CSV…')],
-          ['selected:tsv', t('1 selected line as TSV…')],
-          ['selected:json', t('1 selected line as JSON array…')],
-          ['selected:md', t('1 selected line as Markdown table…')],
-          ['selected:sql', t('1 selected line as SQL…')],
-        );
-      } else {
-        const sc = sel.toLocaleString();
-        items.push(
-          ['selected:jsonl', t('{0} selected lines as JSON Lines…', sc)],
-          ['selected:csv', t('{0} selected lines as CSV…', sc)],
-          ['selected:tsv', t('{0} selected lines as TSV…', sc)],
-          ['selected:json', t('{0} selected lines as JSON array…', sc)],
-          ['selected:md', t('{0} selected lines as Markdown table…', sc)],
-          ['selected:sql', t('{0} selected lines as SQL…', sc)],
-        );
-      }
-    }
-    const redactOpt = `<label class="menu-opt"><input type="checkbox" data-export-redact${this.redactExports ? ' checked' : ''}> <span>${esc(t('Redact secrets & PII'))}</span></label><div class="menu-sep" role="separator"></div>`;
-    menu.innerHTML =
-      redactOpt + items.map(([k, label]) => `<button class="menu-item" role="menuitem" data-export="${k}">${esc(label)}</button>`).join('');
+    const grid6 = (which: 'rows' | 'selected', n: string) =>
+      `<div class="exp-grid">${formats
+        .map(([f, label, all, some]) => {
+          const long = esc(t(which === 'rows' ? all : some, n));
+          return `<button class="menu-item exp-fmt" role="menuitem" data-export="${which}:${f}" aria-label="${long}">${esc(label)}</button>`;
+        })
+        .join('')}</div>`;
+    menu.innerHTML = `
+      <div class="menu-head">${esc(what)}</div>
+      <button class="menu-item" role="menuitem" data-export="copy:tsv">${icon('copy', 13)}<span>${esc(t('Copy for Excel / Sheets'))}</span></button>
+      ${grid6('rows', what)}
+      ${sel > 0 ? `<div class="menu-sep" role="separator"></div><div class="menu-head">${esc(sel === 1 ? t('1 selected line') : t('{0} selected lines', sel.toLocaleString()))}</div>${grid6('selected', sel.toLocaleString())}` : ''}
+      <div class="menu-sep" role="separator"></div>
+      <label class="menu-opt"><input type="checkbox" data-export-redact${this.redactExports ? ' checked' : ''}> <span>${esc(t('Redact secrets & PII'))}</span></label>`;
     this.onPopoverOpened('export-menu');
     menu.hidden = false;
     const btn = this.toolbar.querySelector('.export-btn') as HTMLElement | null;
@@ -3292,10 +3488,20 @@ export class App {
     menu.innerHTML = parts.join('');
   }
 
-  private recordQueryHistory(raw: string): void {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.length < 2) return;
-    this.queryHistory = [trimmed, ...this.queryHistory.filter((x) => x !== trimmed)].slice(0, MAX_QUERY_HISTORY);
+  /** `typing`: the text may still grow, so the next version of it replaces this entry. */
+  private recordQueryHistory(raw: string, typing = false): void {
+    const q = raw.trim();
+    if (q.length < 2) {
+      if (!q) this.histDraft = '';
+      return;
+    }
+    if (typing && q === this.queryHistory[0]) return;
+    const draft = this.histDraft;
+    // Deleting characters does not lose the text typed before.
+    if (typing && draft.startsWith(q)) return;
+    const same = draft !== '' && q.startsWith(draft);
+    this.queryHistory = [q, ...this.queryHistory.filter((x) => x !== q && !(same && x === draft))].slice(0, MAX_QUERY_HISTORY);
+    this.histDraft = typing ? q : '';
     this.histCursor = -1;
   }
 
@@ -3329,7 +3535,7 @@ export class App {
       .map((d: Difference) => `<tr class="cmp-${d.kind}"><td class="mono">${esc(pathToString(d.path))}</td>${cell(d.a)}${cell(d.b)}</tr>`)
       .join('');
     panel.innerHTML = `
-      <div class="ep-head"><span class="ep-title">${esc(t('Line {0} and line {1}', a + 1, b + 1))}</span><span class="dim">${esc(rows.length ? t(rows.length === 1 ? '{0} difference' : '{0} differences', `${rows.length.toLocaleString()}${more ? '+' : ''}`) : t('The two records are equal.'))}</span></div>
+      <div class="ep-head"><span class="ep-title">${esc(t('Line {0} and line {1}', a + 1, b + 1))}</span><span class="dim">${esc(rows.length ? t(rows.length === 1 ? '{0} difference' : '{0} differences', `${rows.length.toLocaleString()}${more ? '+' : ''}`) : t('The two records are equal.'))}</span>${closeX()}</div>
       ${rows.length ? `<div class="cmp-scroll"><table class="cmp"><tr><th>${t('Path')}</th><th>${esc(t('Line {0}', a + 1))}</th><th>${esc(t('Line {0}', b + 1))}</th></tr>${body}</table></div>` : ''}
       <div class="ep-actions">
         <button class="btn primary cmp-diff">${t('Open in the diff editor')}</button>
@@ -3357,14 +3563,20 @@ export class App {
     this.shellGone = new AbortController();
     this.overlays.reset();
     if (this.mutation.kind === 'record') this.mutation = { kind: 'idle' };
+    this.fieldsPanel?.stop();
+    this.filterBarSig = '';
     this.root.innerHTML = `
       <div class="toolbar" role="toolbar" aria-label="${t('JSONL Next toolbar')}"></div>
       <div class="timeline-bar" hidden></div>
+      <div class="filterbar" hidden role="group" aria-label="${t('Filters')}"></div>
       <div class="banner" hidden role="status"></div>
-      <div class="body"></div>
+      <div class="main">
+        <aside class="fields" hidden aria-label="${t('Fields')}"></aside>
+        <div class="body"></div>
+      </div>
       <div class="status"></div>
       <div class="editpanel" hidden role="dialog" aria-modal="true" aria-label="${t('Edit record')}">
-        <div class="ep-head"><span class="ep-title"></span><span class="ep-err" role="alert"></span></div>
+        <div class="ep-head"><span class="ep-title"></span><span class="ep-err" role="alert"></span>${closeX()}</div>
         <textarea spellcheck="false" aria-label="${t('Record JSON')}"></textarea>
         <div class="ep-actions">
           <button class="btn primary ep-apply">${t('Apply')} <kbd>${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+Enter</kbd></button>
@@ -3394,6 +3606,35 @@ export class App {
     this.banner = this.root.querySelector('.banner') as HTMLElement;
     this.body = this.root.querySelector('.body') as HTMLElement;
     this.status = this.root.querySelector('.status') as HTMLElement;
+    this.filterBar = this.root.querySelector('.filterbar') as HTMLElement;
+    this.filterBar.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest('[data-fb]') as HTMLElement | null;
+      if (b) this.removeFilter(b.dataset.fb as string);
+    });
+    // Actions of the empty states in the views.
+    this.body.addEventListener('click', (e) => {
+      const el = e.target as HTMLElement;
+      if (el.closest('[data-clear-all-filters]')) this.clearAllActiveFilters();
+      else if (el.closest('[data-show-all]')) {
+        this.state.filterOnly = false;
+        this.activeView.render();
+        this.paintChrome();
+        this.stateChanged();
+      }
+    });
+    this.fieldsPanel = new FieldsPanel(this.root.querySelector('.fields') as HTMLElement, {
+      count: () => this.model.count,
+      isBlank: (i) => this.model.isBlank(i),
+      value: (i) => this.model.scanValue(i),
+      revision: () => `${this.version}|${this.model.count}|${this.model.complete}|${this.isProjected ? this.state.query : ''}`,
+      canFilter: () => !this.isProjected,
+      query: () => this.state.query,
+      applyQuery: (q) => this.applyFacetQuery(q),
+      groupBy: (label) => this.openPivotPanel(label),
+      copy: (text) => this.post({ type: 'copy', text }),
+      addColumn: (path) => this.promoteNestedColumn(path, true),
+      close: () => this.toggleFields(false),
+    });
 
     this.status.addEventListener('click', (e) => {
       const tEl = e.target as HTMLElement;
@@ -3429,6 +3670,13 @@ export class App {
     });
 
     this.setupTimelineEvents();
+    this.root.addEventListener(
+      'click',
+      (e) => {
+        if ((e.target as HTMLElement).closest('[data-modal-x]')) this.closeActiveModalFromEscape();
+      },
+      { signal: this.shellGone.signal },
+    );
 
     const panel = this.root.querySelector('.editpanel') as HTMLElement;
     panel.querySelector('.ep-apply')!.addEventListener('click', () => this.applyEditor());
@@ -3575,6 +3823,7 @@ export class App {
     this.validateModal = new SchemaValidateModal({
       records: () => this.visibleRecordPairsIter(),
       pickSchemaFile: () => this.post({ type: 'pickSchema' }),
+      inferSchema: () => emitJsonSchema(inferSchema(this.visibleValuesIter()).schema, 'Record'),
       filterLines: (label, lines) => {
         this.state.subsetFilter = { label, ids: new Set(lines) };
         this.subsetRev++;
@@ -3691,7 +3940,8 @@ export class App {
     const tb = this.toolbar;
     const mac = navigator.platform.includes('Mac');
     tb.innerHTML = `
-      <div class="seg" role="tablist" aria-label="${t('View')}">
+      <button class="icon-btn fields-btn" aria-pressed="false" aria-label="${t('Fields')}" title="${t('Fields: types, top values and filters')}">${icon('fields')}</button>
+      <div class="seg views" role="tablist" aria-label="${t('View')}">
         ${VIEWS.map((v) => `<button role="tab" class="seg-btn" data-view="${v.id}">${icon(v.id)}<span>${t(v.label)}</span></button>`).join('')}
       </div>
       <div class="seg mode" role="radiogroup" aria-label="${t('JSONL format mode')}">
@@ -3726,53 +3976,52 @@ export class App {
       </div>
       <div class="tb-right">
         <div class="stats"></div>
-        <button class="icon-btn timeline-btn" hidden aria-pressed="false" aria-label="${t('Timeline')}" title="${t('Toggle timeline distribution bar')}">${icon('timeline')}</button>
-        <button class="icon-btn tb-tool pivot-btn" hidden aria-label="${t('Pivot & Group By')}" title="${t('Group by field and aggregate metrics')}">${icon('pivot')}</button>
-        <button class="icon-btn tb-tool charts-btn" aria-label="${t('Charts explorer')}" title="${t('Time-series, bar and scatter charts')}">${icon('charts')}</button>
-        <button class="icon-btn tb-tool quality-btn" hidden aria-label="${t('Data quality & duplicates')}" title="${t('Check duplicates, type drift and missing fields')}">${icon('shield')}</button>
-        <button class="icon-btn bm-btn" hidden aria-pressed="false" aria-label="${t('Bookmark')}" title="${t('Show only bookmarked lines')}">${icon('bookmark')}</button>
+        <button class="icon-btn tb-fold timeline-btn" data-fold2="timeline" hidden aria-pressed="false" aria-label="${t('Timeline')}" title="${t('Toggle timeline distribution bar')}">${icon('timeline')}</button>
+        <button class="icon-btn tb-fold bm-btn" data-fold2="bm" hidden aria-pressed="false" aria-label="${t('Bookmark')}" title="${t('Show only bookmarked lines')}">${icon('bookmark')}</button>
         <button class="icon-btn cols-btn" hidden aria-pressed="false" aria-label="${t('Columns')}" title="${t('Show, hide, pin or reorder columns')}">${icon('columns')}</button>
-        <span class="tb-sep tb-tool" role="separator" aria-orientation="vertical"></span>
-        <button class="icon-btn tb-tool validate-btn" aria-label="${t('Validate JSON Schema')}" title="${t('Validate records against a JSON Schema')}">${icon('check-doc')}</button>
-        <button class="icon-btn tb-tool schema-btn" aria-label="${t('Generate types / schema')}" title="${t('Infer TypeScript, JSON Schema, Pydantic, Zod, Go, Rust, DuckDB or Polars')}">${icon('schema')}</button>
-        <button class="icon-btn tb-tool wand-btn" hidden aria-label="${t('Batch rewrite with jq…')}" title="${t('Batch rewrite with jq…')}">${icon('wand')}</button>
-        <button class="icon-btn tb-tool filediff-btn" aria-label="${t('Compare with file…')}" title="${t('Compare current dataset with another JSON/JSONL file')}">${icon('diff-files')}</button>
         <button class="icon-btn compare-btn" aria-label="${t('Compare the two selected lines')}" title="${t('Compare the two selected lines')}">${icon('compare')}</button>
-        <button class="icon-btn tools-btn" hidden aria-haspopup="menu" aria-label="${t('Tools')}" title="${t('More analysis tools')}">${icon('more')}</button>
+        <button class="icon-btn tb-fold follow-btn" data-fold2="follow" aria-pressed="false" aria-label="${t('Follow the end of the file')}" title="${t('Follow the end of the file: new lines show at once')}">${icon('follow')}</button>
+        <button class="icon-btn tb-fold wrap-btn" data-fold2="wrap" aria-label="${t('Word wrap ({0})', mac ? '⌥Z' : 'Alt+Z')}" title="${t('Word wrap ({0})', mac ? '⌥Z' : 'Alt+Z')}" aria-pressed="false">${icon('wrap')}</button>
         <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
-        <button class="icon-btn follow-btn" aria-pressed="false" aria-label="${t('Follow the end of the file')}" title="${t('Follow the end of the file: new lines show at once')}">${icon('follow')}</button>
+        <button class="btn tools-btn" aria-haspopup="menu" aria-label="${t('Analyze')}">${icon('charts')}<span class="tools-lbl">${t('Analyze')}</span>${icon('chev-down', 11)}</button>
         <button class="icon-btn export-btn" aria-haspopup="menu" aria-label="${t('Export rows')}" title="${t('Export rows as JSON Lines, CSV, TSV, JSON, Markdown or SQL')}">${icon('download')}</button>
-        <button class="icon-btn wrap-btn" aria-label="${t('Word wrap ({0})', mac ? '⌥Z' : 'Alt+Z')}" title="${t('Word wrap ({0})', mac ? '⌥Z' : 'Alt+Z')}" aria-pressed="false">${icon('wrap')}</button>
-        <button class="icon-btn open-text" aria-label="${t('Open as text')}" title="${t('Open as text')}">${icon('file-code')}</button>
-        <button class="icon-btn palette-btn" aria-label="${t('Command palette & shortcuts')}" title="${t('Command palette & shortcuts (?)')}">${icon('command')}</button>
+        <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
+        <button class="icon-btn tb-fold open-text" data-fold2="open-text" aria-label="${t('Open as text')}" title="${t('Open as text')}">${icon('file-code')}</button>
+        <button class="icon-btn tb-fold palette-btn" data-fold2="palette" aria-label="${t('Command palette & shortcuts')}" title="${t('Command palette & shortcuts (?)')}">${icon('command')}</button>
         <button class="icon-btn gear-btn" aria-label="${t('Settings')}" title="${t('Settings')}">${icon('gear')}</button>
       </div>`;
 
     this.toolbarResize?.disconnect();
-    this.toolbarResize = new ResizeObserver(() => {
-      const compact = tb.clientWidth > 0 && tb.clientWidth < 940;
-      tb.classList.toggle('tb-compact', compact);
-      const tbtn = tb.querySelector('.tools-btn') as HTMLElement | null;
-      if (tbtn) tbtn.hidden = !compact;
-    });
+    const fit = () => {
+      const w = tb.clientWidth;
+      if (!w) return;
+      const width = TOOLBAR_LAYOUTS.find(([, below]) => w < below)?.[0] ?? 'full';
+      if (this.root.dataset.width === width) return;
+      this.root.dataset.width = width;
+      // Tabs without a visible label say what they are in a tooltip.
+      tb.querySelectorAll<HTMLElement>('[data-view]').forEach((b) => {
+        const label = VIEWS.find((v) => v.id === b.dataset.view)?.label ?? '';
+        b.setAttribute('aria-label', t(label));
+        if (width === 'full') b.removeAttribute('title');
+        else b.title = t(label);
+      });
+    };
+    delete this.root.dataset.width;
+    fit();
+    this.toolbarResize = new ResizeObserver(fit);
     this.toolbarResize.observe(tb);
     this.shellGone.signal.addEventListener('abort', () => this.toolbarResize?.disconnect(), { once: true });
 
     const toolsMenu = this.root.querySelector('.tools-menu') as HTMLElement | null;
     toolsMenu?.addEventListener('click', (e) => {
-      const item = (e.target as HTMLElement).closest('[data-tool]') as HTMLElement | null;
+      const item = (e.target as HTMLElement).closest('[data-tool], [data-proxy]') as HTMLElement | null;
       if (!item) return;
       toolsMenu.hidden = true;
       this.onPopoverClosed('tools-menu');
-      const id = item.dataset.tool;
-      if (id === 'pivot') this.openPivotPanel();
-      else if (id === 'charts') this.openChartsModal();
-      else if (id === 'quality') this.openQualityPanel();
-      else if (id === 'validate') this.openValidateModal();
-      else if (id === 'schema') this.openSchemaGenerator();
-      else if (id === 'wand') this.openBatchRewrite();
-      else if (id === 'filediff') this.post({ type: 'compareWithFile' });
-      else if (id === 'palette') this.openPaletteModal();
+      // The panel that opens next gives the focus back to this button when it closes.
+      (tb.querySelector('.tools-btn') as HTMLElement).focus({ preventScroll: true });
+      if (item.dataset.proxy) (tb.querySelector(`[data-fold2="${item.dataset.proxy}"]`) as HTMLElement | null)?.click();
+      else this.tools().find((x) => x.id === item.dataset.tool)?.run();
     });
 
     tb.addEventListener('click', (e) => {
@@ -3831,15 +4080,9 @@ export class App {
       } else if (btn.classList.contains('cols-btn')) {
         (this.views.grid as GridView).toggleColPicker();
         this.paintChrome();
-      } else if (btn.classList.contains('pivot-btn')) this.openPivotPanel();
-      else if (btn.classList.contains('charts-btn')) this.openChartsModal();
-      else if (btn.classList.contains('validate-btn')) this.openValidateModal();
+      } else if (btn.classList.contains('fields-btn')) this.toggleFields();
       else if (btn.classList.contains('palette-btn')) this.openPaletteModal();
       else if (btn.classList.contains('tools-btn')) this.toggleToolsMenu();
-      else if (btn.classList.contains('quality-btn')) this.openQualityPanel();
-      else if (btn.classList.contains('filediff-btn')) this.post({ type: 'compareWithFile' });
-      else if (btn.classList.contains('schema-btn')) this.openSchemaGenerator();
-      else if (btn.classList.contains('wand-btn')) this.openBatchRewrite();
       else if (btn.classList.contains('open-text')) this.post({ type: 'openAsText' });
       else if (btn.classList.contains('wrap-btn')) this.setWrap(!this.state.wrap);
       else if (btn.classList.contains('follow-btn')) this.setFollow(!this.state.follow);
@@ -3965,7 +4208,7 @@ export class App {
   private setQuery(q: string): void {
     this.state.query = q;
     if (!q.trim()) this.transformMode = false;
-    else if (q.trim().length >= 2) this.recordQueryHistory(q);
+    this.recordQueryHistory(q, true);
     // A new query reads its jq modules again (they may have changed).
     this.jqModules.clear();
     this.modulesAsked.clear();
@@ -4367,12 +4610,16 @@ export class App {
     tlBtn.classList.toggle('on', s.timelineOpen || s.timelineRange !== null);
     tlBtn.setAttribute('aria-pressed', String(s.timelineOpen));
 
-    const pivBtn = tb.querySelector('.pivot-btn') as HTMLButtonElement;
-    pivBtn.hidden = !(m.isJsonl ? m.valid > 0 : m.value(0) !== undefined && isArr(m.value(0) as JVal));
-
-    const qualBtn = tb.querySelector('.quality-btn') as HTMLButtonElement;
-    qualBtn.hidden = !m.isJsonl || m.count === 0;
-    qualBtn.classList.toggle('on', s.subsetFilter !== null);
+    const fieldsBtn = tb.querySelector('.fields-btn') as HTMLButtonElement;
+    fieldsBtn.hidden = !m.isJsonl;
+    fieldsBtn.classList.toggle('on', s.fieldsOpen);
+    fieldsBtn.setAttribute('aria-pressed', String(s.fieldsOpen));
+    const showFields = m.isJsonl && s.fieldsOpen;
+    if (this.fieldsPanel && this.fieldsPanel.open !== showFields) {
+      if (showFields) this.fieldsPanel.show();
+      else this.fieldsPanel.hide();
+    }
+    this.fieldsPanel?.sync();
 
     const bmBtn = tb.querySelector('.bm-btn') as HTMLButtonElement;
     bmBtn.hidden = !m.isJsonl || this.isProjected;
@@ -4385,12 +4632,6 @@ export class App {
     colsBtn.hidden = !(s.view === 'grid' && gridView.canManageCols);
     colsBtn.classList.toggle('on', gridView.colPickerOpen || s.grid.hiddenCols.size > 0 || s.grid.pinnedCols.size > 0 || s.grid.promotedCols.length > 0);
     colsBtn.setAttribute('aria-pressed', String(gridView.colPickerOpen));
-
-    const schemaBtn = tb.querySelector('.schema-btn') as HTMLButtonElement;
-    schemaBtn.hidden = m.valid === 0;
-
-    const wandBtn = tb.querySelector('.wand-btn') as HTMLButtonElement;
-    wandBtn.hidden = !m.isJsonl || this.readOnly;
 
     const followBtn = tb.querySelector('.follow-btn') as HTMLButtonElement;
     followBtn.hidden = !m.isJsonl || !!m.items || this.isProjected;
@@ -4421,7 +4662,7 @@ export class App {
       parts.push(t('Line {0}', s.active + 1));
       if (s.selected.size > 1) parts.push(t('{0} selected', s.selected.size));
       if (s.bookmarks.size > 0) parts.push(s.bookmarkedOnly ? t('Bookmarked ({0})', s.bookmarks.size) : `★ ${s.bookmarks.size}`);
-      if (s.subsetFilter) parts.push(t('Quality filter ({0})', s.subsetFilter.ids.size));
+      if (s.subsetFilter) parts.push(`${s.subsetFilter.label} (${s.subsetFilter.ids.size.toLocaleString()})`);
     } else parts.push(m.jsonc ? t('JSON with Comments') : 'JSON');
     if (s.view === 'formatted' && m.isJsonl) parts.push(s.expandMode === 'focus' ? t('Focus: selected lines are expanded') : t('All lines expanded'));
     if (s.view === 'grid') {
@@ -4433,13 +4674,8 @@ export class App {
     }
     parts.push(...this.notes());
 
-    const anyFilterActive =
-      (s.filterOnly && !!this.query.text) ||
-      s.bookmarkedOnly ||
-      s.timelineRange !== null ||
-      s.subsetFilter !== null ||
-      (s.view === 'grid' && gridView.hasActiveColumnFilters());
-    const clearBtn = anyFilterActive
+    this.paintFilterBar();
+    const clearBtn = this.anyFilterActive()
       ? `<button class="status-act" data-clear-all-filters>${esc(t('Clear all filters'))}</button>`
       : '';
     const gotoJumpAttr = m.isJsonl ? ` role="button" tabindex="0" data-goto-open title="${esc(t('Go to line (Ctrl/Cmd+G)'))}"` : '';
@@ -4461,7 +4697,7 @@ export class App {
             : canJump
               ? t('Click ▸ to fold · double-click jumps to source')
               : t('Click ▸ to fold');
-    this.status.innerHTML = `<span class="status-main"${gotoJumpAttr}>${esc(parts.join(' · '))}</span>${clearBtn}<span class="spring"></span><span class="dim status-hint">${esc(hint)}</span>`;
+    this.status.innerHTML = `<span class="status-main"${gotoJumpAttr}>${esc(parts.join(' · '))}</span>${clearBtn}<span class="spring"></span><span class="dim status-size">${esc([m.isJsonl ? t('{0} lines', m.count.toLocaleString()) : '', formatBytes(m.bytes)].filter(Boolean).join(' · '))}</span><span class="dim status-hint">${esc(hint)}</span>`;
   }
 
   /** Limits that hide data right now. */
@@ -4509,7 +4745,7 @@ export class App {
       st.innerHTML = bits.join('');
       return;
     }
-    if (m.isJsonl) bits.push(`<span>${t('{0} lines', m.count.toLocaleString())}</span>`);
+    if (m.isJsonl) bits.push(`<span class="st-n">${t('{0} lines', m.count.toLocaleString())}</span>`);
     else bits.push(`<span class="badge">${m.jsonc ? 'JSONC' : 'JSON'}</span>`);
     if (m.loading) bits.push(`<span class="dim">${t('loading {0}%', Math.floor((m.bytes / Math.max(1, this.doc.large?.bytes ?? m.bytes)) * 100))}</span>`);
     else if (!m.complete) bits.push(`<span class="dim">${t('parsing {0}%', Math.floor((m.parsed / Math.max(1, m.count)) * 100))}</span>`);
@@ -4518,7 +4754,7 @@ export class App {
         `<button class="chip err-chip" title="${t('Go to the next error')}">${icon('warning')}${t(m.errors === 1 ? '{0} error' : '{0} errors', m.errors.toLocaleString())}</button>`,
       );
     }
-    bits.push(`<span class="dim">${formatBytes(m.bytes)}</span>`);
+    bits.push(`<span class="dim st-n">${formatBytes(m.bytes)}</span>`);
     st.innerHTML = bits.join('');
   }
 
@@ -4643,7 +4879,7 @@ export class App {
     const target = e.target as HTMLElement;
     const tag = target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !this.model || !this.views || this.hasOpenModal()) return;
-    if (target.closest('.toolbar, .menu, .gfilter, .col-picker')) return;
+    if (target.closest('.toolbar, .menu, .gfilter, .col-picker, .fields, .filterbar')) return;
     if (!mod && !e.altKey && e.key === '?') {
       e.preventDefault();
       this.openPaletteModal();
@@ -4764,6 +5000,7 @@ export class App {
       bookmarkedOnly: s.bookmarkedOnly,
       bookmarks: head(s.bookmarks, MAX_RANGE),
       follow: s.follow,
+      fieldsOpen: s.fieldsOpen,
       foldDepth: Number.isFinite(s.foldDepth) ? s.foldDepth : null,
       folds: head(s.folds, 200)
         .filter(([, f]) => f.size > 0)
@@ -4819,6 +5056,7 @@ export class App {
       stats: { lines: m.count, valid: m.valid, errors: m.errors, blank: m.blank, parsed: m.parsed, jsonc: m.jsonc },
       activeText: m.isJsonl && s.active < m.count ? m.head(s.active, 300) : undefined,
       matches: m.isJsonl ? this.matches.length : this.treeMatches.length,
+      query: s.query,
       filterOnly: s.filterOnly,
       wrap: s.wrap,
       theme: this.effectiveTheme,

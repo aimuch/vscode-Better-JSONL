@@ -28,12 +28,14 @@ Download `jsonl-next-<version>.vsix` from the [GitHub Releases](../../releases) 
 - **Multiline & Markdown Value Inspector**: strings with `\n` expand inline (`↵ N lines text`), and right-clicking any value opens the **Value Inspector** (`Text`, `Chat`, sanitized `Markdown`, pretty `JSON`, and `Decoded` views for Unix/ISO timestamps + time delta, JWTs, Base64, and URL query strings).
 - **Word wrap**: press `Alt+Z` (`Option+Z` on macOS) in the view, or use the wrap button in the toolbar. Wrapped parts of a pretty line keep its indent.
 - **Bookmarks, Timeline & Trace Waterfall**: press `B` (or `Alt+Click` the line number) to bookmark lines, `[` / `]` to jump between bookmarks, open the **Timeline** bar to brush time windows, or right-click any `trace_id` / `request_id` (`Trace call flow`) to view a Gantt latency waterfall across matching spans.
-- **Pivot Summary, Charts & Data Quality**: open **Pivot & Group By** for 1D aggregations (`Count`, `Share %`, `Sum`, `Avg`, `Min`, `p50`, `p95`, `Max` via $O(1)$-memory streaming sketches) or **2D Cross-Tab** heatmaps, open **Charts explorer** for interactive SVG time-series / bar / scatter plots (click any point to jump to its line), or open **Data quality & duplicates** to clean up syntax errors, duplicates, type drift, and missing core fields.
+- **Fields sidebar** (the first toolbar button, JSON Lines): the type, fill rate, most frequent values and number distribution of every field. Tick values or a histogram bar to filter; the filter is written into the search box as `jq`, so you can read and edit it.
+- **Pivot Summary, Charts & Data Quality** (the **Analyze** menu): open **Pivot & Group By** for 1D aggregations (`Count`, `Share %`, `Sum`, `Avg`, `Min`, `p50`, `p95`, `Max` via $O(1)$-memory streaming sketches) or **2D Cross-Tab** heatmaps, open **Charts explorer** for interactive SVG time-series / bar / scatter plots (click any point to jump to its line), or open **Data quality & duplicates** to clean up syntax errors, duplicates, type drift, and missing core fields.
 - **SQL Query Mode**: run lightweight SQL queries (`SELECT service, COUNT(*), AVG(ms) WHERE status >= 500 GROUP BY service ORDER BY 2 DESC LIMIT 20`) directly in the search bar (auto-detected on `SELECT` or via the `SQL` toggle) and inspect/export the projected result table.
-- **JSON Schema Validation & Multi-Language Code Gen**: validate records against a `.schema.json` file (or pasted schema) and filter invalid lines in one click, or generate **TypeScript**, **JSON Schema**, **Pydantic**, **Zod**, **Go `struct`**, **Rust `serde`**, **DuckDB SQL**, and **Python Polars** snippets.
+- **JSON Schema Validation & Multi-Language Code Gen**: validate records against a `.schema.json` file (or a pasted schema, or one inferred from the data) and filter invalid lines in one click, or generate **TypeScript**, **JSON Schema**, **Pydantic**, **Zod**, **Go `struct`**, **Rust `serde`**, **DuckDB SQL**, and **Python Polars** snippets.
 - **Follow** (the arrow button, JSON Lines): the view stays at the last line while lines are added, like `tail -f`.
 - **Compare Lines, Cross-File Diff & Multi-File Merge**: select two lines to diff field by field, click **Compare with file…** (`jsonlNext.compareFiles`, with streaming hash-indexed support for >50 MB files and **LLM Chat Eval Side-by-Side**), or right-click multiple files in Explorer for **Merge Open JSON/JSONL Files…** (`jsonlNext.mergeFiles`).
-- **Command Palette & Responsive Toolbar**: press `?` or `Cmd/Ctrl+Shift+P` for quick command/shortcut lookup; narrow split panes automatically fold analysis tools into `⋯ Tools`.
+- **Command Palette & Responsive Toolbar**: press `?` or `Cmd/Ctrl+Shift+P` for quick command/shortcut lookup; in narrow split panes, buttons that do not fit move into the **Analyze** menu.
+- **Random sample** (**Analyze** menu): look at up to 100 random lines of the current rows; every view, tool and export uses the sample.
 - **Export & Redaction** (the download button): copy rows directly as **TSV (Excel / Sheets)** or stream exports as **JSON Lines (`.jsonl`)**, **CSV (`.csv`)**, **TSV (`.tsv`)**, **JSON Array (`.json`)**, **Markdown Table (`.md`)**, or **SQL (`CREATE TABLE` + `INSERT`, `.sql`)** — with optional **Redact secrets & PII** masking (also available via right-click **Copy redacted JSON**).
 
 ### Grid view
@@ -87,7 +89,7 @@ Type plain text, a path query, or a jq or JSONPath query:
 | `user.name:ada` | `user.name` contains `ada` |
 | `ms>100` | Numeric compare (`>` or `<`) |
 | `level!=info` | Not equal |
-| `.level == "warn" and .ms > 100` | **jq** (a search that starts with `.`): records for which the filter gives something other than `false` or `null` |
+| `.level == "warn" and .ms > 100` | **jq** (a search that starts with `.` or `(.`): records for which the filter gives something other than `false` or `null` |
 | `select(.tags \| index("x"))` … `.user.name \| test("^a"; "i")` | jq functions: `select`, `map`, `has`, `index`, `rindex`, `indices`, `length`, `keys`, `type`, `test`, `contains`, `startswith`, `endswith`, `any`, `all`, `sort_by`, `group_by`, `unique`, `min`, `max`, `add`, `to_entries`, `paths`, `path`, `if … then … else … end`, `//`, `?` and more |
 | `.ms as $t \| select($t > 100)`, `reduce .items[] as $i (0; . + $i.n)`, `def big: .ms > 100; select(big)` | jq variables and patterns (`as $x`, `as [$a, $b]`, `as {a: $x}`), `reduce`, `foreach`, `def` (with filter and `$value` parameters, recursion), `try … catch`, `label` / `break`, and assignment (`=`, `\|=`, `+=`, `//=`, …) on a copy of the value |
 | `$..user[?@.name == "Ada"]` | **JSONPath** (RFC 9535, a search that starts with `$`): filters, `..`, `*`, slices, unions, `length()`, `count()`, `match()`, `search()`. On JSON Lines, `$[?…]` tests each record |
@@ -101,7 +103,9 @@ More jq:
 - Modules: `import "lib/util" as u;`, `include "common";` and `import "conf" as $conf;` (data). Paths are relative to the folder of the file: `lib/util.jq` (or `lib/util/util.jq`), `conf.json`.
 - `input` and `inputs`: the query runs once over the whole file, as `jq -n`. `[inputs | .ms] | add` shows the total in the status bar; `inputs | select(.level == "warn")` marks those records as matches.
 
-In the Formatted view, the filter button shows only the matching lines.
+In the Formatted view, the filter button shows only the matching lines. Other active filters (bookmarks, time range, sample, columns) show as chips under the toolbar; click the × on a chip to remove one.
+
+![Fields sidebar and filters](docs/screenshots/fields.png)
 
 In one JSON document (not JSON Lines), jq and JSONPath results are places in the document: `Enter` goes to each one. A result that is computed (for example `.rows | length`) shows in the status bar. Plain text search also reads the whole value, so it also finds text inside folded nodes. The counter shows the matches (`1,000+` when there are more), and `Enter` / `Shift+Enter` go to the next or previous one. Only the nodes on the way to that match are opened.
 

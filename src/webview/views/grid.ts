@@ -25,6 +25,7 @@ import {
   type JVal,
 } from '../json';
 import { icon } from '../icons';
+import { emptyState } from '../ui';
 import { lowerBound, type Parsed } from '../model';
 import { formatPathLabel } from '../pivot';
 import { compactJson, compileQuery, type Program } from '../query';
@@ -327,6 +328,18 @@ export class GridView implements View {
 
   hasActiveColumnFilters(): boolean {
     return this.activeFilters().length > 0;
+  }
+
+  /** The column filters in words, for the filter bar. */
+  columnFilterChips(): { col: string; label: string; text: string }[] {
+    return this.activeFilters().map(([col, f]) => {
+      const parts: string[] = [];
+      if (f.text) parts.push(`“${f.text}”`);
+      if (f.min) parts.push(`≥ ${f.min}`);
+      if (f.max) parts.push(`≤ ${f.max}`);
+      if (f.exclude.size) parts.push(t(f.exclude.size === 1 ? '{0} value hidden' : '{0} values hidden', f.exclude.size.toLocaleString()));
+      return { col, label: this.label(col), text: parts.join(' · ') };
+    });
   }
 
   clearAllFilters(): void {
@@ -946,8 +959,17 @@ export class GridView implements View {
     if (!this.rowIds.length) {
       this.rowsEl.style.transform = '';
       const filtered = this.activeFilters().length > 0;
-      const clear = filtered ? ` <button class="btn gf-clear-all" data-clear-filters>${t('Clear all filters')}</button>` : '';
-      this.rowsEl.innerHTML = `<div class="empty-note">${this.app.query.text || filtered || this.app.hasGlobalRowFilter() ? t('No row matches the filter.') : t('No rows.')}${clear}</div>`;
+      const other = !!this.app.query.text || this.app.hasGlobalRowFilter();
+      this.rowsEl.innerHTML = emptyState({
+        icon: filtered || other ? 'filter' : 'grid',
+        title: filtered || other ? t('No row matches the filter.') : t('No rows.'),
+        text: filtered || other ? t('Change the search or remove a filter to see rows again.') : undefined,
+        actions: [
+          ...(filtered ? [{ label: t('Clear column filters'), attr: 'data-clear-filters', primary: !other }] : []),
+          ...(other ? [{ label: t('Clear all filters'), attr: 'data-clear-all-filters', primary: true }] : []),
+        ],
+        width: this.scroll.clientWidth,
+      });
       return;
     }
     const vh = this.scroll.clientHeight || 600;

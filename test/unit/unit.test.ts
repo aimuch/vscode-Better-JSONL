@@ -14,6 +14,7 @@ import { locatePath, valueSpan } from '../../src/locate';
 import { indexItems, ItemStore } from '../../src/webview/items';
 import { ByteJsonError, parseJsonBytes } from '../../src/webview/byteJson';
 import { diffValues } from '../../src/webview/diff';
+import { facetQuery, isUniqueLike, profileFields, rangeClause, sampleIds, suggestGroup, suggestMetric, valueClause } from '../../src/webview/fields';
 import { csvField, csvRow, inferSqlColumnTypes, mdDivider, mdRow, sqlCreateTable, sqlInsertBatch, tsvRow } from '../../src/webview/exporter';
 import { collectFieldCandidates, getSearchCompletions } from '../../src/webview/autocomplete';
 import { detectConversation, renderConversationHtml } from '../../src/webview/chatReader';
@@ -1346,4 +1347,50 @@ test('v1.0 engines: QuantileSketch, DistinctCounter, SQL, CrossTab, SchemaValida
   });
   assert.equal(done, true);
   assert.equal(sum, 4950);
+});
+
+test('field profile: types, fill rate, top values, histogram, defaults and filters', () => {
+  const recs = Array.from({ length: 100 }, (_, i) => ({
+    id: 5000 + i,
+    ts: 1_790_000_000 + i,
+    level: i % 10 === 0 ? 'error' : 'info',
+    latency_ms: i,
+    'a.b': i % 2,
+    user: { name: i % 3 ? 'Ada' : 'Mo' },
+    ...(i < 25 ? { code: i % 2 ? '1' : 1 } : {}),
+  })) as never[];
+  const fields = profileFields(recs);
+  const by = (label: string) => fields.find((f) => f.label === label)!;
+  assert.deepEqual(by('level').values.map((v) => [v.label, v.count]), [['info', 90], ['error', 10]]);
+  assert.equal(by('code').count, 25);
+  assert.equal(by('code').distinct, 2, 'the string "1" and the number 1 are different values');
+  const num = by('latency_ms').num!;
+  assert.deepEqual([num.min, num.max, num.avg], [0, 99, 49.5]);
+  assert.equal(num.bins.reduce((n, b) => n + b.count, 0), 100);
+  assert.ok(isUniqueLike(by('id')) && !isUniqueLike(by('level')));
+  assert.equal(suggestGroup(fields, 100)?.label, 'level');
+  assert.equal(suggestMetric(fields, 100)?.label, 'latency_ms');
+  assert.equal(suggestMetric(profileFields([{ id: 1 }, { id: 2 }] as never[]), 2)?.label, 'id', 'an id is still better than nothing');
+
+  // The filter that the sidebar writes selects exactly these records.
+  const count = (q: string) => {
+    const { program, error } = compileQuery(q);
+    assert.ok(program, `${q}: ${error ?? 'not read as jq'}`);
+    return recs.filter((r) => program.matches(r)).length;
+  };
+  const q = facetQuery([[valueClause(['level'], 'error'), valueClause(['level'], 'info')], [valueClause(['user', 'name'], 'Mo')]]);
+  assert.equal(q, '(.level == "error" or .level == "info") and .user.name == "Mo"');
+  assert.equal(count(q), 34);
+  assert.equal(count(valueClause(['a.b'], 1)), 50);
+  const { bins } = num;
+  assert.equal(bins.reduce((n, b, i) => n + count(rangeClause(['latency_ms'], b.from, b.to, i === bins.length - 1)), 0), 100, 'the bars cover every record once');
+});
+
+test('random sample: distinct ids in file order', () => {
+  const ids = Array.from({ length: 1000 }, (_, i) => i * 2);
+  const pick = sampleIds(ids, 50);
+  assert.equal(new Set(pick).size, 50);
+  assert.deepEqual(pick, [...pick].sort((a, b) => a - b));
+  assert.ok(pick.every((x) => x % 2 === 0 && x < 2000));
+  assert.deepEqual(sampleIds([3, 1], 5), [3, 1]);
 });

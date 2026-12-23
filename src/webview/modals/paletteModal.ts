@@ -20,7 +20,10 @@ function highlight(label: string, q: string): string {
 
 export interface PaletteCommand {
   id: string;
+  icon?: string;
   label: string;
+  /** More words that find this command. */
+  keywords?: string;
   shortcut?: string;
   category: string;
   run: () => void;
@@ -95,6 +98,7 @@ export class CommandPaletteModal {
             (c) =>
               c.label.toLowerCase().includes(q) ||
               c.category.toLowerCase().includes(q) ||
+              (c.keywords ?? '').toLowerCase().includes(q) ||
               (c.shortcut ?? '').toLowerCase().includes(q),
           )
         : this.commands;
@@ -122,7 +126,7 @@ export class CommandPaletteModal {
         lastCat = c.category;
         const kbd = c.shortcut ? `<span class="pal-kbd">${keysOf(c.shortcut).map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span>` : '';
         return `${head}<button class="pal-item${i === this.activeIdx ? ' active' : ''}" role="option" aria-selected="${i === this.activeIdx}" data-pidx="${i}">
-            <span class="pal-lbl">${highlight(c.label, this.query)}</span>${kbd}
+            ${c.icon ? icon(c.icon, 14) : ''}<span class="pal-lbl">${highlight(c.label, this.query)}</span>${kbd}
           </button>`;
       })
       .join('');

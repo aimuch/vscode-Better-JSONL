@@ -108,6 +108,8 @@ export interface RenderReport {
   /** `unfiltered`: rows before the column filters. `filters`: the active column filters (text, unticked value count). */
   grid?: { rows: number; columns: string[]; openCells: number; unfiltered: number; filters: Record<string, { text: string; exclude: number }> };
   graph?: { nodes: number; edges: number; truncated: boolean; selectedPath?: string };
+  /** The search text. */
+  query: string;
   matches: number;
   filterOnly: boolean;
   wrap: boolean;

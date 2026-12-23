@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0
+
+- **Fields sidebar** (JSON Lines): every field with its type, fill rate and number of different values. Open one to see its most frequent values with their share, or a histogram with min, average and max for numbers. Tick values (or a histogram bar) to filter: the sidebar writes one `jq` filter into the search box, for example `(.level == "warn" or .level == "error") and .service == "api"`, so you can read and edit it. From a field you can also open Pivot, add a nested field as a Grid column, or copy its path. Files over 20,000 lines are profiled from an even sample, and the sidebar says so.
+- **Random sample**: shows up to 100 random lines of the current rows (a quarter of them in small files). All views, the analysis tools and Export use the sample; **Draw again** takes another one.
+- **Infer from data** in **Validate JSON Schema**: starts from the schema that the records on screen have.
+- **Toolbar**: the seven analysis buttons are now one labelled **Analyze** menu with a line of help for each tool. The toolbar takes one row in a full-width editor (it was two) and two rows in a side view (it was three); in narrow views, more buttons move into the menu.
+- **Filter bar**: bookmarks, time range, sample, quality or schema results and column filters show as chips, each with its own remove button. The status bar names the filter in use instead of always saying "Quality filter".
+- **Better defaults**: Pivot starts with a field that has a few repeating values, and Charts with a measure such as `ms`. Before, both could start with `id`.
+- **Menus**: the right-click menu has icons, shortcuts, the real value in its filter entries (`Only .level = "error"`) and a red Delete. Export groups its formats by scope instead of one long list. The command palette has icons and more commands (Fields, timeline, follow, export, compare, clear filters).
+- **Panels** have a close button in the header. Empty results explain themselves and offer a way out. Copying shows a short confirmation in the view.
+- **Search**: a search that starts with `(.` is a `jq` filter, as one that starts with `.` already was.
+- **Fix**: the search history kept every prefix of a slowly typed search (`wa`, `war`, `warn`). It now keeps the final text.
+- **Fix**: a tooltip no longer stays on top of a panel or menu that opens.
+
 ## 1.2.0
 
 - **Renamed to JSONL Next** (was Better JSONL). The extension ID is now `andy.jsonl-next`, and the prefix of all commands, settings and editors is `jsonlNext.` (was `betterJsonl.`). VS Code treats it as a new extension: uninstall Better JSONL, then rename the `betterJsonl.*` entries in your settings and key bindings.

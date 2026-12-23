@@ -2,10 +2,12 @@
 import { t } from '../../shared/i18n';
 import type { JsonPath } from '../../shared/protocol';
 import { buildChartSvg, type ChartKind } from '../charts';
+import { profileFields, suggestGroup, suggestMetric } from '../fields';
 import { icon } from '../icons';
 import { esc, type JVal } from '../json';
 import { discoverFieldPaths, type DiscoveredPath } from '../pivot';
 import { trapModalTabKey } from '../stateMachines';
+import { closeX, emptyState } from '../ui';
 
 export interface ChartsModalHost {
   records(): Iterable<{ line: number; value: JVal }>;
@@ -48,9 +50,12 @@ export class ChartsModal {
       if (sample.length >= 400) break;
     }
     this.paths = discoverFieldPaths(sample, 400);
-    const tsIdx = this.paths.findIndex((p) => /time|ts|date|created|timestamp/i.test(p.label));
-    const numIdx = this.paths.findIndex((p) => p.isNumeric);
-    const catIdx = this.paths.findIndex((p) => !p.isNumeric);
+    const indexOf = (label: string | undefined) => (label === undefined ? -1 : this.paths.findIndex((p) => p.label === label));
+    const or = (i: number, fallback: number) => (i >= 0 ? i : fallback);
+    const fields = profileFields(sample);
+    const tsIdx = this.paths.findIndex((p) => /(^|[._])(ts|time|date|created|timestamp)($|_)|time(stamp)?$|_at$|[a-z]At$|date$/i.test(p.label));
+    const numIdx = or(indexOf(suggestMetric(fields, sample.length)?.label), this.paths.findIndex((p, i) => p.isNumeric && i !== tsIdx));
+    const catIdx = or(indexOf(suggestGroup(fields, sample.length)?.label), this.paths.findIndex((p) => !p.isNumeric));
     if (tsIdx >= 0) {
       this.kind = 'timeseries';
       this.xIdx = tsIdx;
@@ -70,7 +75,7 @@ export class ChartsModal {
       <div class="ep-head">
         <span class="ep-title">${icon('charts', 14)} ${esc(t('Charts explorer'))}</span>
         <span class="dim charts-meta"></span>
-      </div>
+${closeX()}      </div>
       <div class="batch-bar piv-controls">
         <label class="piv-ctl"><span>${esc(t('Chart'))}</span>
           <select data-ch-kind>
@@ -155,7 +160,7 @@ export class ChartsModal {
     const meta = this.el.querySelector('.charts-meta') as HTMLElement | null;
     if (!body) return;
     if (!this.paths.length) {
-      body.innerHTML = `<div class="empty-note">${esc(t('No fields available to chart.'))}</div>`;
+      body.innerHTML = emptyState({ icon: 'charts', title: t('No fields available to chart.') });
       return;
     }
     const xPath: JsonPath = this.paths[this.xIdx]?.path ?? [];
