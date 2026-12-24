@@ -2294,6 +2294,47 @@ await scenario('W61', 'Commit heatmap: large, old and empty histories, errors, C
   check.eq('an error is shown as text', await page.locator('.empty-text').innerText(), 'fatal: bad object <b>HEAD</b>');
 });
 
+await scenario('W62', 'Text boxes: the shortcuts of VS Code get through, typing and text editing stay in the box', [], async ({ page, check }) => {
+  await open(page, 'events.jsonl', { config: { defaultView: 'grid' } });
+  await complete(page);
+  // VS Code listens like this on the window of every webview.
+  await page.evaluate(() => {
+    window.__keys = [];
+    window.addEventListener('keydown', (e) => !['Control', 'Meta', 'Shift', 'Alt'].includes(e.key) && window.__keys.push(e.code));
+  });
+  const esc = () => page.keyboard.press('Escape');
+  const boxes = [
+    ['search', '.toolbar .search input', async () => {}, async () => {}],
+    ['line number', '.line-input', () => page.click('[data-view="graph"]'), () => page.click('[data-view="grid"]')],
+    ['go to line', '.goto-in', () => page.click('[data-goto-open]'), esc],
+    ['column filter', '.gf-search input', () => page.locator('.gh .gh-f').first().click(), esc],
+    ['columns', '[data-csearch]', () => page.click('.cols-btn'), esc],
+    ['cell', '.gedit', () => page.locator('.grow[data-id="0"] .gc').filter({ hasText: 'login ok' }).dblclick(), esc],
+    ['rewrite', '.batchpanel .batch-expr', () => openTool(page, 'wand'), esc],
+    ['record', '.editpanel textarea', async () => {
+      await page.click('[data-view="formatted"]');
+      await rowLocator(page, 2).click({ position: { x: 300, y: 5 } });
+      await page.keyboard.press('Enter');
+    }, esc],
+  ];
+  for (const [name, sel, openBox, closeBox] of boxes) {
+    await openBox();
+    const box = page.locator(sel);
+    await box.waitFor();
+    await box.fill('');
+    await box.focus();
+    await page.evaluate(() => (window.__keys = []));
+    for (const k of ['b', '?', ']', 'ArrowLeft', 'End', 'ControlOrMeta+a', 'ControlOrMeta+z', 'ControlOrMeta+Shift+z']) await page.keyboard.press(k);
+    check.eq(`${name}: typing and editing stay in the box`, await page.evaluate(() => window.__keys), []);
+    for (const k of ['F1', 'Shift+F12', 'ControlOrMeta+Shift+P', 'ControlOrMeta+s', 'ControlOrMeta+Shift+F']) await page.keyboard.press(k);
+    check.eq(`${name}: shortcuts reach VS Code`, await page.evaluate(() => window.__keys), ['F1', 'F12', 'KeyP', 'KeyS', 'KeyF']);
+    check.eq(`${name}: they do nothing in the view`, [await page.locator('.palette-panel:visible').count(), await box.evaluate((e) => e === document.activeElement)], [0, true]);
+    // What was typed must not filter the rows of the next box.
+    await box.fill('');
+    await closeBox();
+  }
+});
+
 await browser.close();
 server.close();
 

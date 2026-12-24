@@ -42,6 +42,7 @@ import {
   type JVal,
 } from '../json';
 import { icon } from '../icons';
+import { keepTyping } from '../keys';
 import { busyBar, emptyState } from '../ui';
 import { lowerBound, type Parsed } from '../model';
 import { formatPathLabel } from '../pivot';
@@ -216,7 +217,7 @@ export class GridView implements View {
         e.preventDefault();
         this.closeFilter(true);
       }
-      e.stopPropagation();
+      keepTyping(e);
     });
     this.cpel = document.createElement('div');
     this.cpel.className = 'col-picker';
@@ -232,7 +233,7 @@ export class GridView implements View {
         e.preventDefault();
         this.closeColPicker(true);
       }
-      e.stopPropagation();
+      keepTyping(e);
     });
     document.addEventListener(
       'pointerdown',
@@ -1418,7 +1419,7 @@ export class GridView implements View {
     input.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${r.height}px`;
     const original = isString ? JSON.stringify(initial) : initial;
     input.addEventListener('keydown', (e) => {
-      e.stopPropagation();
+      keepTyping(e);
       if (e.key === 'Escape') {
         e.preventDefault();
         this.cancelEdit();

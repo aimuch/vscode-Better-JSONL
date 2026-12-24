@@ -47,6 +47,7 @@ import { compactJson, compileJq, compileJsonPath, compileQuery, formatValue, pat
 import { ByteStore, DocModel, K_ERROR, K_UNKNOWN, K_VALUE, lowerBound, matchesRecord, parseQuery, patchLines, stepIn, TreeSearch } from '../../src/webview/model';
 import { buildLines, countLines, lineText } from '../../src/webview/views/lines';
 import { childKey, compareNumbers, decodeKey, parseJson, parseNumLiteral, pathToJq, parsePath, RawNum, type JVal } from '../../src/webview/json';
+import { isHostShortcut } from '../../src/webview/keys';
 
 /** A small seeded generator, so a failure can be repeated. */
 function rng(seed: number): () => number {
@@ -1393,4 +1394,39 @@ test('random sample: distinct ids in file order', () => {
   assert.deepEqual(pick, [...pick].sort((a, b) => a - b));
   assert.ok(pick.every((x) => x % 2 === 0 && x < 2000));
   assert.deepEqual(sampleIds([3, 1], 5), [3, 1]);
+});
+
+test('text boxes: which keys are shortcuts of VS Code', () => {
+  const host = (combo: string, mac: boolean, o: { altGraph?: boolean; key?: string; isComposing?: boolean } = {}) => {
+    const parts = combo.split('+');
+    const k = parts.pop() as string;
+    return isHostShortcut(
+      {
+        key: o.key ?? k,
+        keyCode: /^[a-z]$/.test(k) ? k.toUpperCase().charCodeAt(0) : 0,
+        ctrlKey: parts.includes('Ctrl'),
+        metaKey: parts.includes('Cmd'),
+        altKey: parts.includes('Alt'),
+        shiftKey: parts.includes('Shift'),
+        isComposing: !!o.isComposing,
+        getModifierState: (m: string) => m === 'AltGraph' && !!o.altGraph,
+      },
+      mac,
+    );
+  };
+  const only = (mac: boolean, keys: string[]) => keys.filter((k) => host(k, mac));
+  const always = ['F1', 'Shift+F12', 'Ctrl+Tab', 'Ctrl+`'];
+  assert.deepEqual(only(true, always), always);
+  assert.deepEqual(only(false, always), always);
+  const pc = ['Ctrl+p', 'Ctrl+Shift+p', 'Ctrl+s', 'Ctrl+w', 'Ctrl+b', 'Ctrl+k', 'Ctrl+Shift+f', 'Alt+z'];
+  assert.deepEqual(only(false, pc), pc);
+  const apple = ['Cmd+p', 'Cmd+Shift+p', 'Cmd+s', 'Cmd+w', 'Cmd+b', 'Cmd+k', 'Cmd+Shift+f', 'Ctrl+g', 'Ctrl+w'];
+  assert.deepEqual(only(true, apple), apple);
+  const typing = ['a', 'Shift+a', '?', 'Enter', 'Escape', 'Tab', 'Shift+Tab', 'ArrowLeft', 'Home', 'Shift'];
+  assert.deepEqual(only(false, [...typing, 'Ctrl+a', 'Ctrl+c', 'Ctrl+v', 'Ctrl+x', 'Ctrl+z', 'Ctrl+Shift+z', 'Ctrl+y', 'Ctrl+f', 'Ctrl+g', 'Ctrl+ArrowLeft', 'Ctrl+Backspace', 'Ctrl+Enter']), []);
+  // macOS: Option types characters, and Ctrl with a letter moves the caret.
+  assert.deepEqual(only(true, [...typing, 'Cmd+c', 'Cmd+Shift+v', 'Cmd+z', 'Cmd+ArrowLeft', 'Alt+z', 'Alt+ArrowLeft', 'Ctrl+a', 'Ctrl+e', 'Ctrl+k', 'Ctrl+p']), []);
+  assert.equal(host('Ctrl+Alt+q', false, { altGraph: true, key: '@' }), false);
+  assert.equal(host('Ctrl+z', false, { key: 'я' }), false, 'undo in a Russian keyboard layout');
+  assert.equal(host('F1', false, { isComposing: true }), false);
 });

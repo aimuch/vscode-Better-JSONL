@@ -87,7 +87,7 @@ export class FieldsPanel {
     el.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') this.moveFocus(e);
       // Letters typed here are not the view's shortcuts (B, [ and ]).
-      if (e.key !== 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation();
+      if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation();
     });
     const input = el.querySelector('input') as HTMLInputElement;
     input.addEventListener('input', () => {

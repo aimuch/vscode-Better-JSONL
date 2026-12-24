@@ -70,6 +70,7 @@ import {
 import { sampleIds } from './fields';
 import { FieldsPanel } from './fieldsPanel';
 import { icon } from './icons';
+import { isForHost, keepTyping } from './keys';
 import {
   emitDuckDbSnippet,
   emitGoStruct,
@@ -1677,7 +1678,7 @@ export class App {
         e.preventDefault();
         this.closeBatchPanel();
       }
-      e.stopPropagation();
+      keepTyping(e);
     });
     applyBtn.addEventListener('click', () => {
       if (!previewEdits.length) return;
@@ -3124,7 +3125,7 @@ ${closeX()}      </div>
         gotoBox.hidden = true;
         this.onPopoverClosed('goto-box');
       }
-      e.stopPropagation();
+      keepTyping(e);
     });
 
     this.setupTimelineEvents();
@@ -3148,7 +3149,7 @@ ${closeX()}      </div>
         ke.preventDefault();
         this.closeEditor();
       }
-      ke.stopPropagation();
+      keepTyping(ke);
     });
 
     this.buildToolbar();
@@ -3665,7 +3666,7 @@ ${closeX()}      </div>
         input.value = nextVal;
         this.setQuery(nextVal);
       }
-      e.stopPropagation();
+      keepTyping(e);
     });
     const lineInput = tb.querySelector('.line-input') as HTMLInputElement;
     lineInput.addEventListener('keydown', (e) => {
@@ -3673,7 +3674,7 @@ ${closeX()}      </div>
         const n = parseInt(lineInput.value, 10);
         if (n >= 1 && n <= this.model.count) this.selectRecord(n - 1);
       }
-      e.stopPropagation();
+      keepTyping(e);
     });
   }
 
@@ -4289,6 +4290,7 @@ ${closeX()}      </div>
   }
 
   private onKey(e: KeyboardEvent): void {
+    if (isForHost(e)) return;
     if (e.key === 'Escape') {
       if (this.overlays.popover !== null) {
         e.preventDefault();

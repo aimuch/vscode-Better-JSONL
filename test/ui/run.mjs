@@ -236,11 +236,12 @@ try {
     shots.push({ file: 'ui/large-file.png', label: 'A file of 400,000 lines in VS Code, searched' });
   }
 
-  // The command palette, without any argument: the heatmap finds the repository that is open.
-  // The search box keeps its keys to itself, so the focus leaves it first.
-  await large?.click('.status');
+  // F1 comes from the search box of the preview, which has the focus: VS Code must get it.
+  await large?.focus('.toolbar .search input');
   await page.keyboard.press('F1');
-  await page.waitForSelector('.quick-input-widget input', { timeout: 5000 });
+  const palette = await page.waitForSelector('.quick-input-widget input', { timeout: 5000 }).then(() => true, () => false);
+  check('F1 in the search box of the preview opens the command palette', palette);
+  // Without any argument the heatmap finds the repository that is open.
   await page.keyboard.type('Show Commit Heatmap');
   await page.waitForFunction(() => [...document.querySelectorAll('.quick-input-list .monaco-list-row')].some((r) => r.textContent?.includes('Commit Heatmap')), null, { timeout: 5000 });
   await page.keyboard.press('Enter');

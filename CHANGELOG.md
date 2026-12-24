@@ -9,6 +9,7 @@
 - **Live filters**: drag over the timeline or over a histogram in the Fields sidebar, and the rows follow while you drag.
 - **Progress and stop**: long searches and analyses show their progress. A search can be stopped and keeps what it found; closing a panel stops its analysis.
 - **Accessibility**: the Formatted view is a tree and the Grid a grid for screen readers, the time window works with the arrow keys, and small buttons have a larger click area.
+- **Fix**: VS Code shortcuts such as `F1`, `Ctrl+P` or `Cmd+S` now also work while the cursor is in a text box of the view (search, Go to Line, column filter, cell and record editor, …).
 - **Fix**: comparing two very different files could fail. In a very narrow side view, the buttons of the search box no longer leave the box.
 
 ## 1.3.0
