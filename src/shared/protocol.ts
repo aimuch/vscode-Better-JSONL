@@ -174,6 +174,8 @@ export type WebviewMessage =
   | { type: 'docMode'; isJsonl: boolean; concatenated?: boolean }
   /** The changes did not fit: send the whole text again. */
   | { type: 'resync' }
+  /** The last "update" or "edit" is on screen: the next one can come. */
+  | { type: 'updated' }
   /** jq import / include: read these module files (paths relative to the document's folder). */
   | { type: 'readModules'; keys: string[] }
   /** Read the large file from disk again. */

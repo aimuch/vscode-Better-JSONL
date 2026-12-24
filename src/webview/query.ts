@@ -2,7 +2,7 @@
 // Both read parsed values. Results keep their place in the document when they have one,
 // so the Formatted view can go to them.
 import { splitJsonValues } from '../shared/jsonText';
-import { compareNumbers, isContainer, parseJson, parseNumLiteral, RawNum, type JObj, type JVal } from './json';
+import { compareNumbers, isContainer, nativeStringify, parseJson, parseNumLiteral, RawNum, type JObj, type JVal } from './json';
 
 /** The place of a value: a chain from the value up to the root (null). */
 export type PathLink = { readonly up: PathLink; readonly k: string | number } | null;
@@ -129,6 +129,13 @@ export function compareValues(a: JVal, b: JVal): number {
 export function compactJson(v: JVal, depth = 0): string {
   if (v instanceof RawNum) return v.src;
   if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (nativeStringify && depth === 0) {
+    try {
+      return JSON.stringify(v);
+    } catch {
+      // Nested too deeply for the engine: the loop below stops at a depth.
+    }
+  }
   if (depth > 200) return '…';
   if (Array.isArray(v)) return `[${v.map((x) => compactJson(x, depth + 1)).join(',')}]`;
   return `{${Object.keys(v)

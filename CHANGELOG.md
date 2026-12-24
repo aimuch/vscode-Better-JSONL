@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Every line counts**: SQL, Pivot, Charts, the timeline, field statistics, data quality, Go to time and file comparison now read all records. Before, some of them stopped at a limit without saying so (SQL at 250,000 records). Where a result is still a sample or an estimate, the view says it.
+- **Much faster on large files** (300 MB, 1.64 million lines): the file is read in less than half the time, a text search takes about a quarter, and `path=value`, simple `jq` filters, number sorts and Pivot are 18 to 50 times faster. Files above 50 MB are scanned in up to four workers.
+- **No fixed waits**: a search starts with the key press, and an edit in the text editor shows at once.
+- **Live filters**: drag over the timeline or over a histogram in the Fields sidebar, and the rows follow while you drag.
+- **Progress and stop**: long searches and analyses show their progress. A search can be stopped and keeps what it found; closing a panel stops its analysis.
+- **Accessibility**: the Formatted view is a tree and the Grid a grid for screen readers, the time window works with the arrow keys, and small buttons have a larger click area.
+- **Fix**: comparing two very different files could fail. In a very narrow side view, the buttons of the search box no longer leave the box.
+
 ## 1.3.0
 
 - **Fields sidebar** (JSON Lines): every field with its type, fill rate and number of different values. Open one to see its most frequent values with their share, or a histogram with min, average and max for numbers. Tick values (or a histogram bar) to filter: the sidebar writes one `jq` filter into the search box, for example `(.level == "warn" or .level == "error") and .service == "api"`, so you can read and edit it. From a field you can also open Pivot, add a nested field as a Grid column, or copy its path. Files over 20,000 lines are profiled from an even sample, and the sidebar says so.

@@ -1324,7 +1324,7 @@ test('v1.0 engines: QuantileSketch, DistinctCounter, SQL, CrossTab, SchemaValida
 
   // 5. Charts SVG builder (F3)
   const scatter = buildChartSvg(
-    recs.map((value, line) => ({ line, value })),
+    recs,
     { kind: 'scatter', xPath: ['id'], yPath: ['ms'] },
   );
   assert.equal(scatter.pointCount, 4);

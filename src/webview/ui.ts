@@ -21,6 +21,12 @@ export function emptyState(o: { icon: string; title: string; text?: string; acti
   </div>`;
 }
 
+/** Shows how far a job is, in the place of its result. */
+export function busyBar(share: number): string {
+  const pct = Math.max(0, Math.min(100, Math.floor(share * 100)));
+  return `<div class="busy" role="progressbar" aria-label="${esc(t('Reading the records'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span class="busy-track"><i style="width:${pct}%"></i></span><span class="dim">${esc(t('Reading the records… {0}%', pct))}</span></div>`;
+}
+
 /** The close button at the end of a panel's header (shadcn DialogClose). */
 export function closeX(): string {
   return `<button class="icon-btn ep-x" data-modal-x aria-label="${esc(t('Close'))}">${icon('close', 13)}</button>`;

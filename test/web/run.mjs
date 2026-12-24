@@ -1974,6 +1974,219 @@ await scenario('W56', 'v1.3 toolbar in narrow views, empty states, infer schema,
   check.ok('the inferred schema describes the fields', JSON.parse(await page.inputValue('.val-input')).properties?.ms !== undefined);
 });
 
+/** A file with `n` records made in the page (the same numbers in `expected`), sent like the host sends a large file. */
+async function openLarge(page, n, opts = {}) {
+  await page.goto(`${base}?theme=dark`);
+  await page.waitForFunction(() => window.harness && window.__posted.some((m) => m.type === 'ready'));
+  await page.evaluate(
+    ([count, chunk]) => {
+      const lines = [];
+      for (let i = 0; i < count; i++) {
+        lines.push(`{"ts":"${new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString()}","level":"${i % 7 === 0 ? 'error' : 'info'}","ms":${(i * 7919) % 5003},"msg":"request ${i} done"}`);
+      }
+      return window.harness.loadLarge('large.jsonl', new TextEncoder().encode(lines.join('\n') + '\n'), { chunk });
+    },
+    [n, opts.chunk ?? 1 << 20],
+  );
+  return report(page, (r) => r.stats.lines === n && r.stats.parsed >= n && !r.stats.loading, 20_000);
+}
+
+await scenario('W57', 'Large file: workers scan it; search, SQL, sort, time window and field counts cover every line; a search can be stopped', [], async ({ page, check, shot }) => {
+  const N = 320_000;
+  const ms = (i) => (i * 7919) % 5003;
+  await page.addInitScript(() => {
+    const Real = window.Worker;
+    window.__workers = 0;
+    window.Worker = class extends Real {
+      constructor(...a) {
+        super(...a);
+        this.addEventListener('message', (e) => e.data !== 'ready' && window.__workers++);
+      }
+    };
+  });
+  await openLarge(page, N);
+  check.ok('workers scanned the pieces after the first one', (await page.evaluate(() => window.__workers)) > 10, await page.evaluate(() => window.__workers));
+  const errors = Math.ceil(N / 7);
+  await page.fill('.toolbar .search input', 'level=error');
+  await report(page, (x) => x.matches === errors);
+  await page.fill('.toolbar .search input', 'request 31999');
+  await report(page, (x) => x.matches === 11);
+
+  // SQL over all records.
+  await page.fill('.toolbar .search input', "SELECT level, COUNT(*) AS n FROM t GROUP BY level ORDER BY level");
+  let r = await report(page, (x) => x.query.startsWith('SELECT level') && x.stats.lines === 2);
+  await page.click('.toolbar [data-view="grid"]');
+  const cells = await page.locator('.view.grid .grow .gc:not(.num)').allInnerTexts();
+  check.eq('SQL counts every record', cells.map((x) => x.replace(/\D/g, '')).filter(Boolean), [String(errors), String(N - errors)]);
+  await page.fill('.toolbar .search input', '');
+  await report(page, (x) => !x.query && x.stats.lines === N);
+
+  // Sort: the largest number of the whole file is first.
+  await page.locator('.ghead [data-col="ms"] .gh-l').click();
+  await page.locator('.ghead [data-col="ms"] .gh-l').click();
+  await page.waitForFunction(() => document.querySelector('.view.grid .grow .gc[aria-colindex="4"]')?.textContent.trim() === '5002');
+  const first = Number(await page.locator('.view.grid .grow').first().getAttribute('data-id'));
+  check.eq('the first of the equal rows comes first', first, Array.from({ length: 5003 }, (_, i) => i).find((i) => ms(i) === 5002));
+  await shot('Grid of 320,000 rows sorted by ms, descending');
+
+  // The last hour is past the first 250,000 records.
+  await page.click('.toolbar .timeline-btn');
+  const track = await page.locator('.tl-track').boundingBox();
+  await page.mouse.move(track.x + track.width - 8, track.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(track.x + track.width * 0.95, track.y + 10, { steps: 4 });
+  await page.waitForFunction((n) => Math.abs(Number(document.querySelector('.gscroll').getAttribute('aria-rowcount')) - n) < 5, (N / 48) * 3, { timeout: 5000 });
+  // Three of the 48 bars, while the mouse is still down: the window is at the end of the file.
+  await page.mouse.up();
+  await page.click('.tl-clear');
+
+  // Field counts of all lines.
+  await page.click('.fields-btn');
+  await page.locator('.flds-item[data-f="level"] .flds-row').click();
+  await page.waitForFunction(() => document.querySelector('.flds-foot')?.hidden);
+  await page.locator('.flds-item[data-f="ms"] .flds-row').click();
+  const total = await page.$$eval('.flds-item[data-f="ms"] [data-bin]', (els) => els.reduce((a, e) => a + Number(e.title.split('·')[1].replace(/\D/g, '')), 0));
+  check.eq('the histogram counts every line', total, N);
+  const bins = page.locator('.flds-item[data-f="ms"] [data-bin]');
+  const [a, b] = [await bins.nth(4).boundingBox(), await bins.nth(7).boundingBox()];
+  await page.mouse.move(a.x + a.width / 2, a.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + 20, { steps: 5 });
+  r = await report(page, (x) => /\.ms >= .*\.ms </.test(x.query) && x.matches > 0);
+  await page.mouse.up();
+  await page.waitForTimeout(80);
+  check.eq('a drag over the histogram selects its bars', await page.$$eval('.flds-item[data-f="ms"] [data-bin][aria-pressed="true"]', (e) => e.map((x) => x.dataset.bin)), ['4', '5', '6', '7']);
+  r = await report(page, (x) => x.matches > N / 5 && x.matches < N / 3);
+  await shot('A range dragged over the histogram filters the file');
+
+  // A query that needs every record can be stopped.
+  await page.fill('.toolbar .search input', '.msg | ascii_upcase | ascii_downcase | test("9 d[o]ne$")');
+  await page.locator('.search-stop').waitFor({ state: 'visible' });
+  await page.locator('.search-stop').click();
+  await page.locator('.search-stop').waitFor({ state: 'hidden' });
+  await page.waitForTimeout(100);
+  r = await page.evaluate(() => window.harness.lastReport());
+  check.ok('a stopped search keeps what it found and says so', r.matches < N / 10 && /stopped at/.test(await page.locator('.status').innerText()), [r.matches, await page.locator('.status').innerText()]);
+});
+
+await scenario('W58', 'Large file without workers, and with a worker that fails', [], async ({ page, check }) => {
+  await page.addInitScript(() => {
+    window.Worker = class {
+      constructor() {
+        throw new Error('no workers here');
+      }
+    };
+  });
+  await openLarge(page, 20_000, { chunk: 100_000 });
+  await page.fill('.toolbar .search input', 'level=error');
+  const r = await report(page, (x) => x.matches === Math.ceil(20_000 / 7));
+  check.eq('every line is there', r.stats.lines, 20_000);
+
+  // A worker that dies with a piece of the file: the view asks for the file again and reads it by itself.
+  await page.addInitScript(() => {
+    window.Worker = class {
+      constructor() {
+        setTimeout(() => this.onmessage({ data: 'ready' }), 5);
+      }
+      postMessage() {
+        setTimeout(() => this.onerror?.(new ErrorEvent('error', { cancelable: true })), 5);
+      }
+      addEventListener() {}
+      terminate() {}
+    };
+  });
+  await page.goto(`${base}?theme=dark`);
+  await page.waitForFunction(() => window.harness && window.__posted.some((m) => m.type === 'ready'));
+  const load = () =>
+    page.evaluate(() => {
+      const text = Array.from({ length: 20_000 }, (_, i) => `{"id":${i},"level":"${i % 7 ? 'info' : 'error'}"}\n`).join('');
+      return window.harness.loadLarge('large.jsonl', new TextEncoder().encode(text), { chunk: 100_000 });
+    });
+  await load();
+  await page.waitForFunction(() => window.harness.posted('reload').length > 0);
+  await load();
+  await report(page, (x) => x.stats.lines === 20_000 && x.stats.parsed >= 20_000);
+  check.eq('it reads the file by itself', (await posted(page, 'reload')).length, 1);
+});
+
+await scenario('W59', 'Screen readers and keyboard: tree and grid roles, active row, time window by keys, targets of 24 px', [], async ({ page, check, shot }) => {
+  const rows = Array.from({ length: 200 }, (_, i) => ({ id: i, ts: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString(), level: i % 5 ? 'info' : 'error', user: { name: 'Ada', tags: ['a', 'b'] }, body: '{"k":1}' }));
+  await open(page, 'a11y.jsonl', { isJsonl: true, text: rows.map((x) => JSON.stringify(x)).join('\n') + '\n' });
+  await complete(page);
+  const attrs = (sel, names) => page.$eval(sel, (e, n) => n.map((k) => e.getAttribute(k)), names);
+  check.eq('records are tree items', await attrs('.formatted .row.first[data-r="0"]', ['role', 'aria-level', 'aria-expanded', 'aria-posinset', 'aria-setsize', 'aria-selected']), ['treeitem', '1', 'true', '1', '200', 'true']);
+  check.eq('fields are one level deeper', await attrs('.formatted .row[data-r="0"][data-j="1"]', ['role', 'aria-level']), ['treeitem', '2']);
+  await page.locator('.formatted .scroller').focus();
+  await page.keyboard.press('ArrowDown');
+  const active = await page.getAttribute('.formatted .scroller', 'aria-activedescendant');
+  check.eq('the active line is announced', [active, await page.locator(`#${active}`).count()], ['fr-1-0', 1]);
+
+  // The area around every control that gives it the click: 24 px wide, and as high as a row of text (19 px).
+  const small = () =>
+    page.evaluate(() => {
+      const out = [];
+      for (const b of document.querySelectorAll('button, [role="button"], input[type="checkbox"]')) {
+        const r = b.getBoundingClientRect();
+        if (!r.width || !r.height || b.disabled || getComputedStyle(b).visibility === 'hidden') continue;
+        const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+        const at = (dx, dy) => document.elementFromPoint(x + dx, y + dy);
+        const own = (e) => !!e && (b.contains(e) || !!e.closest('label')?.contains(b));
+        if (!own(at(0, 0))) continue;
+        let covered = false;
+        const reach = (dx, dy) => {
+          let k = 0;
+          while (k < 30 && own(at(dx * (k + 1), dy * (k + 1)))) k++;
+          const stop = at(dx * (k + 1), dy * (k + 1));
+          // Under a header, or at the edge of the window: scrolling brings the rest.
+          if (!stop || (dy && stop.closest('.ghead, .gfoot, .status, .timeline-bar'))) covered = true;
+          return k;
+        };
+        const w = reach(-1, 0) + reach(1, 0) + 1;
+        const h = reach(0, -1) + reach(0, 1) + 1;
+        if (!covered && (w < 23 || h < 18)) out.push(`${b.className || b.tagName} ${w}x${h}`);
+      }
+      return [...new Set(out)];
+    });
+  check.eq('formatted view: no small targets', await small(), []);
+  await page.click('.toolbar [data-view="grid"]');
+  check.eq('the grid has its size', await attrs('.gscroll', ['role', 'aria-rowcount', 'aria-colcount']), ['grid', '201', '6']);
+  check.eq('rows and cells have their place', [await attrs('.grow[data-id="3"]', ['role', 'aria-rowindex']), await attrs('.grow[data-id="3"] .gc:nth-child(2)', ['role', 'aria-colindex'])], [['row', '5'], ['gridcell', '2']]);
+  await page.locator('.gscroll').focus();
+  await page.keyboard.press('ArrowDown');
+  check.eq('the active row is announced and selected', [await page.getAttribute('.gscroll', 'aria-activedescendant'), await page.getAttribute('#gr-2', 'aria-selected')], ['gr-2', 'true']);
+  check.eq('grid: no small targets', await small(), []);
+
+  // The time window by keyboard.
+  await page.click('.toolbar .timeline-btn');
+  await page.locator('.tl-track').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  check.eq('the arrow keys choose bars', await page.$$eval('.tl-slot.in', (e) => e.map((x) => x.dataset.b)), ['1', '2']);
+  check.eq('the bar track keeps the focus', await page.evaluate(() => document.activeElement?.className), 'tl-track');
+  await shot('Time window chosen with the arrow keys');
+  await page.keyboard.press('Escape');
+  check.eq('Escape clears it', await page.locator('.tl-clear').isDisabled(), true);
+  await page.click('.fields-btn');
+  await page.locator('.flds-item[data-f="level"] .flds-row').click();
+  check.eq('fields sidebar: no small targets', await small(), []);
+
+  // A side view of 262 px still shows every button of the search box.
+  await page.click('.fields-btn');
+  await page.setViewportSize({ width: 262, height: 600 });
+  await page.fill('.toolbar .search input', 'level=error');
+  await page.waitForFunction(() => document.querySelector('#app').dataset.width === 'tiny');
+  check.eq(
+    'narrow: no search button outside the box',
+    await page.evaluate(() => {
+      const box = document.querySelector('.search').getBoundingClientRect();
+      return [...document.querySelectorAll('.search button')].filter((b) => b.offsetWidth && b.getBoundingClientRect().right > box.right).map((b) => b.className);
+    }),
+    [],
+  );
+  await shot('A side view of 262 px');
+});
+
 await browser.close();
 server.close();
 

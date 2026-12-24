@@ -1,28 +1,60 @@
 // Modular JSON Schema Validation modal (load .schema.json or paste inline schema, non-blocking sliced validation, filter violations).
 import { t } from '../../shared/i18n';
-import { runSliced } from '../compute';
+import type { Job } from '../compute';
 import { icon } from '../icons';
-import { esc, type JVal } from '../json';
+import { esc } from '../json';
+import { RowJob, type Rows } from '../rows';
+import { emitJsonSchema, SchemaJob } from '../schema';
 import { validateSingleRecord, type SchemaValidationReport, type SchemaViolation } from '../schemaValidate';
 import { trapModalTabKey } from '../stateMachines';
 import { closeX, emptyState } from '../ui';
 
 export interface SchemaValidateHost {
-  records(): Iterable<{ line: number; value: JVal }>;
+  /** The rows on screen. */
+  rows(): Rows;
+  /** Runs a job; `host` shows its progress. */
+  run<J extends Job>(host: HTMLElement, make: () => J, done: (job: J) => void): void;
   pickSchemaFile(): void;
-  /** A JSON Schema that describes the rows on screen. */
-  inferSchema(): string;
   filterLines(label: string, lines: number[]): void;
   jumpToLine(line: number): void;
   onClose(): void;
 }
+
+/** Checks every record, in slices. */
+class ValidateJob extends RowJob {
+  checked = 0;
+  readonly invalidLines: number[] = [];
+  readonly violations: SchemaViolation[] = [];
+  readonly rules = new Map<string, number>();
+
+  constructor(
+    rows: Rows,
+    private readonly schema: unknown,
+  ) {
+    super(rows);
+  }
+
+  protected add(): void {
+    this.checked++;
+    const { line } = this.rows;
+    const found = validateSingleRecord(line, this.rows.record(), this.schema);
+    if (!found.length) return;
+    this.invalidLines.push(line);
+    for (const v of found) {
+      this.rules.set(v.rule, (this.rules.get(v.rule) ?? 0) + 1);
+      if (this.violations.length < SHOWN_VIOLATIONS) this.violations.push(v);
+    }
+  }
+}
+
+/** Violations in the table. All of them are counted. */
+const SHOWN_VIOLATIONS = 200;
 
 export class SchemaValidateModal {
   readonly el: HTMLElement;
   private schemaText = '{\n  "type": "object",\n  "required": []\n}';
   private schemaName = '';
   private lastReport: SchemaValidationReport | null = null;
-  private runAbort: AbortController | null = null;
 
   constructor(private readonly host: SchemaValidateHost) {
     this.el = document.createElement('div');
@@ -68,20 +100,26 @@ ${closeX()}      </div>
     this.el.querySelector('[data-val-pick]')?.addEventListener('click', () => this.host.pickSchemaFile());
     this.el.querySelectorAll('[data-val-infer]').forEach((b) =>
       b.addEventListener('click', () => {
-        this.setSchemaFromHost(t('Inferred from data'), this.host.inferSchema());
-        ta.focus();
+        this.host.run(
+          this.el.querySelector('.val-results') as HTMLElement,
+          () => new SchemaJob(this.host.rows()),
+          (job) => {
+            this.setSchemaFromHost(t('Inferred from data'), emitJsonSchema(job.schema, 'Record'));
+            ta.focus();
+          },
+        );
       }),
     );
     this.el.querySelector('[data-val-run]')?.addEventListener('click', () => {
       this.schemaText = ta.value;
-      void this.runValidation();
+      this.runValidation();
     });
     this.el.querySelector('[data-val-close]')?.addEventListener('click', () => this.host.onClose());
     ta.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         this.schemaText = ta.value;
-        void this.runValidation();
+        this.runValidation();
       }
     });
 
@@ -97,15 +135,11 @@ ${closeX()}      </div>
       const meta = this.el.querySelector('.val-meta') as HTMLElement | null;
       if (ta) ta.value = text;
       if (meta) meta.textContent = name;
-      void this.runValidation();
+      this.runValidation();
     }
   }
 
-  private async runValidation(): Promise<void> {
-    this.runAbort?.abort();
-    const abort = new AbortController();
-    this.runAbort = abort;
-
+  private runValidation(): void {
     const out = this.el.querySelector('.val-results') as HTMLElement | null;
     if (!out) return;
     let parsed: unknown;
@@ -116,47 +150,22 @@ ${closeX()}      </div>
       return;
     }
 
-    const items: { line: number; value: JVal }[] = [];
-    for (const r of this.host.records()) items.push(r);
-
-    let validLines = 0;
-    const invalidLines: number[] = [];
-    const violations: SchemaViolation[] = [];
-    const ruleMap = new Map<string, number>();
-
-    const completed = await runSliced(
-      items.length,
-      (i) => {
-        const { line, value } = items[i];
-        const lv = validateSingleRecord(line, value, parsed);
-        if (lv.length === 0) {
-          validLines++;
-        } else {
-          invalidLines.push(line);
-          for (const v of lv) {
-            ruleMap.set(v.rule, (ruleMap.get(v.rule) ?? 0) + 1);
-            if (violations.length < 500) violations.push(v);
-          }
-        }
-      },
-      {
-        signal: abort.signal,
-        onProgress: (done, total) => {
-          if (done < total && out.isConnected) {
-            out.innerHTML = `<div class="dim">${esc(`${Math.round((done / Math.max(1, total)) * 100)}% (${done.toLocaleString()} / ${total.toLocaleString()})`)}</div>`;
-          }
-        },
-      },
+    this.host.run(
+      out,
+      () => new ValidateJob(this.host.rows(), parsed),
+      (job) => this.showReport(out, job),
     );
-    if (!completed || abort.signal.aborted || this.el.hidden) return;
+  }
 
+  private showReport(out: HTMLElement, job: ValidateJob): void {
     const rep: SchemaValidationReport = {
-      checked: items.length,
-      validLines,
-      invalidLines,
-      violations,
-      ruleCounts: [...ruleMap.entries()].map(([rule, count]) => ({ rule, count })).sort((a, b) => b.count - a.count),
+      checked: job.checked,
+      validLines: job.checked - job.invalidLines.length,
+      invalidLines: job.invalidLines,
+      violations: job.violations,
+      ruleCounts: [...job.rules.entries()].map(([rule, count]) => ({ rule, count })).sort((a, b) => b.count - a.count),
     };
+    const total = rep.ruleCounts.reduce((n, r) => n + r.count, 0);
     this.lastReport = rep;
     const summary =
       rep.invalidLines.length === 0
@@ -167,7 +176,6 @@ ${closeX()}      </div>
             <button class="btn" data-val-filter>${esc(t('Filter {0} invalid lines', rep.invalidLines.length.toLocaleString()))}</button>
           </div>`;
     const rows = rep.violations
-      .slice(0, 200)
       .map(
         (v) =>
           `<tr class="val-row" data-vline="${v.line}"><td class="num mono">${v.line + 1}</td><td class="mono">${esc(v.path)}</td><td><span class="badge">${esc(v.rule)}</span></td><td>${esc(v.message)}</td></tr>`,
@@ -176,7 +184,7 @@ ${closeX()}      </div>
     out.innerHTML =
       summary +
       (rows
-        ? `<table class="cmp val-tbl"><thead><tr><th>#</th><th>${esc(t('Path'))}</th><th>${esc(t('Rule'))}</th><th>${esc(t('Detail'))}</th></tr></thead><tbody>${rows}</tbody></table>`
+        ? `<table class="cmp val-tbl"><thead><tr><th>#</th><th>${esc(t('Path'))}</th><th>${esc(t('Rule'))}</th><th>${esc(t('Detail'))}</th></tr></thead><tbody>${rows}</tbody></table>${total > rep.violations.length ? `<div class="empty-note">${esc(t('The first {0} of {1} problems are shown.', rep.violations.length.toLocaleString(), total.toLocaleString()))}</div>` : ''}`
         : '');
 
     out.querySelector('[data-val-filter]')?.addEventListener('click', () => {
@@ -195,8 +203,6 @@ ${closeX()}      </div>
   }
 
   close(): void {
-    this.runAbort?.abort();
-    this.runAbort = null;
     this.el.hidden = true;
     this.el.innerHTML = '';
   }

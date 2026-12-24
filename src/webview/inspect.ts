@@ -103,7 +103,7 @@ export function parseTimestampMs(v: JVal): { epochMs: number; sourceKind: 'unix'
   return undefined;
 }
 
-const TIME_KEYS = ['ts', 'timestamp', 'time', '@timestamp', 'created_at', 'createdAt', 'updated_at', 'updatedAt', 'date', 'datetime', 'eventTime'];
+export const TIME_KEYS = ['ts', 'timestamp', 'time', '@timestamp', 'created_at', 'createdAt', 'updated_at', 'updatedAt', 'date', 'datetime', 'eventTime'];
 
 /** Finds the primary timestamp (in epoch ms) of a record object, if present. */
 export function extractRecordEpochMs(rec: JVal | undefined): number | undefined {

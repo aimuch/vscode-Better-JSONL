@@ -1,6 +1,7 @@
 // Schema and type inference from JSON / JSON Lines records:
 // emits TypeScript interfaces, JSON Schema (2020-12), Python Pydantic models, and Zod schemas.
 import { isObj, RawNum, type JObj, type JVal } from './json';
+import { finish, ListRows, RowJob } from './rows';
 
 export type PrimKind = 'null' | 'boolean' | 'integer' | 'bigint' | 'number' | 'string';
 
@@ -63,15 +64,20 @@ function normalizePrims(prims: Set<PrimKind>): PrimKind[] {
   return [...out];
 }
 
-export function inferSchema(records: Iterable<JVal>, maxRecords = 25_000): { schema: SchemaNode; sampled: number } {
-  const root = emptySchema();
-  let sampled = 0;
-  for (const r of records) {
-    if (sampled >= maxRecords) break;
-    addValue(root, r, 0);
-    sampled++;
+/** The types of all records. */
+export class SchemaJob extends RowJob {
+  readonly schema = emptySchema();
+  records = 0;
+
+  protected add(): void {
+    addValue(this.schema, this.rows.record(), 0);
+    this.records++;
   }
-  return { schema: root, sampled };
+}
+
+export function inferSchema(records: Iterable<JVal>): { schema: SchemaNode; sampled: number } {
+  const job = finish(new SchemaJob(new ListRows(records)));
+  return { schema: job.schema, sampled: job.records };
 }
 
 function pascalCase(raw: string): string {

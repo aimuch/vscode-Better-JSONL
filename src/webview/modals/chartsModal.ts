@@ -1,16 +1,23 @@
 // Modular Interactive Charts Explorer modal (Time-Series, Grouped Bar, 2D Scatter).
 import { t } from '../../shared/i18n';
 import type { JsonPath } from '../../shared/protocol';
-import { buildChartSvg, type ChartKind } from '../charts';
+import { ChartJob, type ChartKind, type ChartResult } from '../charts';
+import type { Job } from '../compute';
 import { profileFields, suggestGroup, suggestMetric } from '../fields';
 import { icon } from '../icons';
 import { esc, type JVal } from '../json';
-import { discoverFieldPaths, type DiscoveredPath } from '../pivot';
+import type { DiscoveredPath } from '../pivot';
+import type { Rows } from '../rows';
 import { trapModalTabKey } from '../stateMachines';
 import { closeX, emptyState } from '../ui';
 
 export interface ChartsModalHost {
-  records(): Iterable<{ line: number; value: JVal }>;
+  /** The rows on screen. */
+  rows(): Rows;
+  /** The first rows on screen, and the fields to choose from. */
+  sample(): { values: JVal[]; paths: DiscoveredPath[] };
+  /** Runs a job; `host` shows its progress. */
+  run<J extends Job>(host: HTMLElement, make: () => J, done: (job: J) => void): void;
   fileName: string;
   jumpToLine(line: number): void;
   exportSvg(svg: string, name: string): void;
@@ -44,12 +51,8 @@ export class ChartsModal {
   }
 
   open(): void {
-    const sample: JVal[] = [];
-    for (const r of this.host.records()) {
-      sample.push(r.value);
-      if (sample.length >= 400) break;
-    }
-    this.paths = discoverFieldPaths(sample, 400);
+    const { values: sample, paths } = this.host.sample();
+    this.paths = paths;
     const indexOf = (label: string | undefined) => (label === undefined ? -1 : this.paths.findIndex((p) => p.label === label));
     const or = (i: number, fallback: number) => (i >= 0 ? i : fallback);
     const fields = profileFields(sample);
@@ -165,7 +168,15 @@ ${closeX()}      </div>
     }
     const xPath: JsonPath = this.paths[this.xIdx]?.path ?? [];
     const yPath: JsonPath | null = this.yIdx >= 0 ? (this.paths[this.yIdx]?.path ?? null) : null;
-    const res = buildChartSvg(this.host.records(), { kind: this.kind, xPath, yPath, metric: this.metric });
+    this.lastSvg = '';
+    this.host.run(
+      body,
+      () => new ChartJob(this.host.rows(), { kind: this.kind, xPath, yPath, metric: this.metric }),
+      (job) => this.showChart(body, meta, job.result()),
+    );
+  }
+
+  private showChart(body: HTMLElement, meta: HTMLElement | null, res: ChartResult): void {
     this.lastSvg = res.svg;
     if (meta) meta.textContent = res.summary;
     body.innerHTML = res.svg;

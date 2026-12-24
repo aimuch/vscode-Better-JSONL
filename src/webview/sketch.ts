@@ -105,10 +105,12 @@ export class QuantileSketch {
 export class DistinctCounter {
   private exact: Set<string> | null = new Set();
   private regs: Uint8Array | null = null;
-  private static readonly EXACT_LIMIT = 256;
   private static readonly P = 10;
   private static readonly M = 1 << DistinctCounter.P; // 1024
   private static readonly ALPHA = 0.7213 / (1 + 1.079 / DistinctCounter.M);
+
+  /** Counts exactly up to `exactLimit` different keys, and estimates (about ±3%) beyond that. */
+  constructor(private readonly exactLimit = 256) {}
 
   private static hash32(s: string): number {
     let h = 0x811c9dc5;
@@ -136,7 +138,7 @@ export class DistinctCounter {
   add(key: string): void {
     if (this.exact) {
       this.exact.add(key);
-      if (this.exact.size > DistinctCounter.EXACT_LIMIT) {
+      if (this.exact.size > this.exactLimit) {
         this.regs = new Uint8Array(DistinctCounter.M);
         for (const k of this.exact) this.addReg(k);
         this.exact = null;

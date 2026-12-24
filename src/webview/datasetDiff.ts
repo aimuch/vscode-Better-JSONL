@@ -140,9 +140,7 @@ function autoPickUniqueKey(left: JVal[], right: JVal[], candidates: string[]): s
 function computeMetrics(left: JVal[], right: JVal[]): MetricDelta[] {
   const sumSide = (arr: JVal[]) => {
     const map = new Map<string, { sum: number; n: number }>();
-    const lim = Math.min(arr.length, 20_000);
-    for (let i = 0; i < lim; i++) {
-      const r = arr[i];
+    for (const r of arr) {
       if (!isObj(r)) continue;
       for (const k of Object.keys(r as JObj)) {
         const v = (r as JObj)[k];
@@ -181,7 +179,21 @@ function computeMetrics(left: JVal[], right: JVal[]): MetricDelta[] {
  * - `keyField === null`: forces line-by-line alignment.
  * - `typeof keyField === 'string'`: aligns by `record[keyField]`.
  */
-export function diffDatasets(left: JVal[], right: JVal[], keyField?: string | null, maxEntries = 2000): DatasetDiffResult {
+export function diffDatasets(left: JVal[], right: JVal[], keyField?: string | null): DatasetDiffResult {
+  const steps = diffSteps(left, right, keyField);
+  for (;;) {
+    const s = steps.next();
+    if (s.done) return s.value;
+  }
+}
+
+/** Differences that are listed. All of them are counted. */
+const MAX_ENTRIES = 2000;
+
+/** The comparison in steps, so two large files do not block the view (see StepsJob). */
+export function* diffSteps(left: JVal[], right: JVal[], keyField?: string | null): Generator<number, DatasetDiffResult> {
+  const maxEntries = MAX_ENTRIES;
+  const total = left.length + right.length + 1;
   const keyCandidates = detectKeyCandidates(left, right);
   const resolvedKey = keyField === undefined ? autoPickUniqueKey(left, right, keyCandidates) : keyField;
   const entries: DatasetDiffEntry[] = [];
@@ -206,13 +218,15 @@ export function diffDatasets(left: JVal[], right: JVal[], keyField?: string | nu
       return `#${idx + 1}`;
     };
     const rightMap = new Map<string, { idx: number; val: JVal }>();
-    right.forEach((r, idx) => {
+    for (const [idx, r] of right.entries()) {
       const k = keyOfRec(r, idx);
       if (!rightMap.has(k)) rightMap.set(k, { idx, val: r });
-    });
+      if ((idx & 63) === 63) yield 0;
+    }
     const matchedRight = new Set<string>();
 
-    left.forEach((lVal, lIdx) => {
+    for (const [lIdx, lVal] of left.entries()) {
+      if ((lIdx & 63) === 63) yield lIdx / total;
       const k = keyOfRec(lVal, lIdx);
       const rHit = rightMap.get(k);
       if (!rHit) {
@@ -239,9 +253,10 @@ export function diffDatasets(left: JVal[], right: JVal[], keyField?: string | nu
           }
         }
       }
-    });
+    }
 
-    right.forEach((rVal, rIdx) => {
+    for (const [rIdx, rVal] of right.entries()) {
+      if ((rIdx & 63) === 63) yield (left.length + rIdx) / total;
       const k = keyOfRec(rVal, rIdx);
       if (!matchedRight.has(k)) {
         added++;
@@ -249,10 +264,11 @@ export function diffDatasets(left: JVal[], right: JVal[], keyField?: string | nu
           entries.push({ kind: 'added', keyLabel: labelOfRec(rVal, rIdx), rightIndex: rIdx, right: rVal });
         }
       }
-    });
+    }
   } else {
     const maxLen = Math.max(left.length, right.length);
     for (let i = 0; i < maxLen; i++) {
+      if ((i & 63) === 63) yield i / maxLen;
       if (i >= left.length) {
         added++;
         if (entries.length < maxEntries) entries.push({ kind: 'added', keyLabel: `#${i + 1}`, rightIndex: i, right: right[i] });

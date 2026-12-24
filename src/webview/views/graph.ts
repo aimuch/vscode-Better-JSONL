@@ -189,7 +189,7 @@ export class GraphView implements View {
     if (m.isJsonl) {
       const len = this.matchNodes.length;
       const nextInNode = this.matchIdx < 0 ? (dir > 0 ? 0 : len - 1) : this.matchIdx + dir;
-      const canStepLocal = len > 0 && ((this.matchIdx >= 0 && nextInNode >= 0 && nextInNode < len) || (this.matchIdx < 0 && app.matchSet.has(app.state.active)) || app.matches.length <= 1);
+      const canStepLocal = len > 0 && ((this.matchIdx >= 0 && nextInNode >= 0 && nextInNode < len) || (this.matchIdx < 0 && app.isMatch(app.state.active)) || app.matches.length <= 1);
       if (canStepLocal && nextInNode >= 0 && nextInNode < len) {
         this.matchIdx = nextInNode;
         const n = this.matchNodes[this.matchIdx];

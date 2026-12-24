@@ -1,6 +1,7 @@
 import { t } from '../../shared/i18n';
 import type { RenderReport } from '../../shared/protocol';
-import { defer, type App, type View } from '../app';
+import type { App, View } from '../app';
+import { defer } from '../compute';
 import { resolveAtPathKey } from '../inspect';
 import { childKey, decodeKey, esc, highlightRaw, parseJson, type JVal } from '../json';
 import { icon } from '../icons';
@@ -71,7 +72,7 @@ export class FormattedView implements View {
   constructor(private readonly app: App) {
     this.el = document.createElement('div');
     this.el.className = 'view formatted';
-    this.el.innerHTML = `<div class="scroller" tabindex="0" aria-label="${t('Formatted records')}"><div class="spacer"><div class="rows code"></div></div></div>`;
+    this.el.innerHTML = `<div class="scroller" role="tree" aria-multiselectable="true" tabindex="0" aria-label="${t('Formatted records')}"><div class="spacer"><div class="rows code"></div></div></div>`;
     this.scroller = this.el.querySelector('.scroller') as HTMLElement;
     this.spacer = this.el.querySelector('.spacer') as HTMLElement;
     this.rows = this.el.querySelector('.rows') as HTMLElement;
@@ -623,12 +624,13 @@ export class FormattedView implements View {
       const r = this.recAt(i);
       const start = this.offsets[i];
       const h = this.offsets[i + 1] - start;
-      for (let j = row - start; j < h && row < last; j++, row++) html.push(this.rowHtml(r, j, h, row));
+      for (let j = row - start; j < h && row < last; j++, row++) html.push(this.rowHtml(r, j, h, row, i));
       i++;
     }
     const focus = this.focusedControl();
     this.rows.innerHTML = html.join('');
     this.rendered = html.length;
+    this.markActive();
     if (focus) this.refocus(focus);
     if (isTextQuery(app.query)) this.markMatches(app.query);
     if (this.rowBit && !this.remeasuring) {
@@ -650,6 +652,13 @@ export class FormattedView implements View {
         if (!this.el.hidden && this.app.model.errorsVersion !== this.errorsSeen) this.refresh();
       });
     }
+  }
+
+  /** Tells a screen reader which line the arrow keys are on. */
+  private markActive(): void {
+    const id = `fr-${this.app.model.isJsonl ? this.app.state.active : 0}-0`;
+    if (document.getElementById(id)) this.scroller.setAttribute('aria-activedescendant', id);
+    else this.scroller.removeAttribute('aria-activedescendant');
   }
 
   /**
@@ -678,7 +687,7 @@ export class FormattedView implements View {
     el?.focus({ preventScroll: true });
   }
 
-  private rowHtml(r: number, j: number, h: number, rowIdx: number): string {
+  private rowHtml(r: number, j: number, h: number, rowIdx: number, recIdx: number): string {
     const app = this.app;
     const m = app.model;
     const s = app.state;
@@ -700,6 +709,10 @@ export class FormattedView implements View {
     let code = '';
     let actions = '';
     let path = '';
+    // For screen readers a record is a tree: its lines are items, a closing bracket is not one.
+    let level = 1;
+    let open: boolean | undefined;
+    let item = true;
     if (p.kind === 'blank') {
       cls.push('blank');
     } else if (p.kind === 'error') {
@@ -709,17 +722,22 @@ export class FormattedView implements View {
         code = this.rawHtml(r, preview);
         actions = this.actionsHtml(r);
       } else {
+        item = false;
         const col = p.offset !== undefined ? t(', col {0}', p.offset + 1) : '';
         code = `<span class="err-msg">${esc(t('{0} · line {1}', p.message, r + 1) + col)}</span>`;
       }
     } else if (!this.isExpanded(r)) {
       cls.push('collapsed');
+      open = false;
       fold = `<button class="fold closed" data-expand="1" aria-expanded="false" aria-label="${t('Expand')}" title="${t('Expand')}">${icon('chev-right', 12)}</button>`;
       code = this.rawHtml(r, preview);
     } else {
       const l = this.linesOf(r)[j];
       if (l) {
         path = l.path;
+        level = l.d + 1;
+        item = l.kind !== 'close';
+        if (l.kind === 'open' || l.kind === 'folded') open = l.kind === 'open';
         if (l.kind === 'open') fold = `<button class="fold" data-k="${esc(l.path)}" aria-expanded="true" aria-label="${t('Fold')}" title="${t('Fold')}">${icon('chev-down', 12)}</button>`;
         else if (l.kind === 'folded') fold = `<button class="fold closed" data-k="${esc(l.path)}" aria-expanded="false" aria-label="${t('Unfold')}" title="${t('Unfold')}">${icon('chev-right', 12)}</button>`;
         code = lineHtml(l, app.config.indent, !wrap);
@@ -729,7 +747,10 @@ export class FormattedView implements View {
       }
       if (j === 0 && jsonl) actions = this.actionsHtml(r);
     }
-    return `<div class="${cls.join(' ')}" data-r="${r}" data-j="${j}" data-row="${rowIdx}"${path ? ` data-p="${esc(path)}"` : ''}><span class="gut">${gutter}</span><span class="fg">${fold}</span><span class="code-text"${indentStyle}>${code}</span>${actions}</div>`;
+    const aria = item
+      ? `id="fr-${r}-${j}" role="treeitem" aria-level="${level}"${open === undefined ? '' : ` aria-expanded="${open}"`}${j === 0 && jsonl ? ` aria-posinset="${recIdx + 1}" aria-setsize="${this.recCount}" aria-selected="${s.selected.has(r)}"` : ''}`
+      : 'role="none"';
+    return `<div class="${cls.join(' ')}" ${aria} data-r="${r}" data-j="${j}" data-row="${rowIdx}"${path ? ` data-p="${esc(path)}"` : ''}><span class="gut">${gutter}</span><span class="fg">${fold}</span><span class="code-text"${indentStyle}>${code}</span>${actions}</div>`;
   }
 
   /** The start of the raw line, highlighted. Only that part is read from the store. */

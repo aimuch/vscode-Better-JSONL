@@ -1,10 +1,20 @@
 // JSON values, parsing and display helpers for the webview.
 import type { JsonPath } from '../shared/protocol';
 
+type RawJson = { rawJSON?: (text: string) => unknown };
+
 /** A number whose source text JavaScript cannot hold exactly (for example 9007199254740993). */
 export class RawNum {
   constructor(readonly src: string) {}
+
+  /** JSON.stringify writes the exact number. Only used where the engine has JSON.rawJSON. */
+  toJSON(): unknown {
+    return (JSON as RawJson).rawJSON?.(this.src) ?? Number(this.src);
+  }
 }
+
+/** JSON.stringify keeps the text of a RawNum. */
+export const nativeStringify = typeof (JSON as RawJson).rawJSON === 'function';
 
 export type JVal = null | boolean | number | string | RawNum | JVal[] | { [k: string]: JVal };
 export type JObj = { [k: string]: JVal };
@@ -28,6 +38,18 @@ const sourceTextSupported = (() => {
  * it for real numbers (it takes about 6 times as long).
  */
 const LONG_NUMBER = /(?:^|[\s:,[])-?(?:\d{16,}|(?=\d+\.\d)[\d.]{17,}|[\d.]+[eE][+-]?\d{3,})/;
+
+/** The numbers of LONG_NUMBER that are not plain integers. */
+const LONG_FRACTION = /(?:^|[\s:,[])-?(?:\d{16,}[.eE]|(?=\d+\.\d)[\d.]{17,}|[\d.]+[eE][+-]?\d{3,})/;
+
+/**
+ * Whether JSON.parse may round a number in this text. For 'integer' only integers beyond 2^53 can be
+ * wrong, so they are easy to tell from the others; for 'fraction' any number can.
+ */
+export function isRisky(text: string): 'integer' | 'fraction' | undefined {
+  if (!sourceTextSupported || !LONG_NUMBER.test(text)) return undefined;
+  return LONG_FRACTION.test(text) ? 'fraction' : 'integer';
+}
 
 /** Digits in a number's text. A number with fewer than 16 cannot lose precision unless its exponent overflows. */
 function digitCount(s: string): number {

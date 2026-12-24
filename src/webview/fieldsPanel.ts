@@ -2,25 +2,24 @@
 // Ticking values writes one jq filter into the search box, so the filter stays visible and editable.
 import { t } from '../shared/i18n';
 import type { JsonPath } from '../shared/protocol';
-import { runSliced } from './compute';
+import { defer, runJob, StepsJob } from './compute';
 import {
   facetQuery,
-  FieldProfiler,
   isUniqueLike,
+  profileSteps,
   rangeClause,
   showsAsHistogram,
   valueClause,
   type FieldStat,
   type FieldType,
+  type Profile,
+  type ProfileSource,
 } from './fields';
 import { icon } from './icons';
-import { esc, pathToString, type JVal } from './json';
+import { esc, pathToString } from './json';
 import { emptyState } from './ui';
 
-export interface FieldsHost {
-  count(): number;
-  isBlank(i: number): boolean;
-  value(i: number): JVal | undefined;
+export interface FieldsHost extends ProfileSource {
   /** Changes when the records change. */
   revision(): string;
   /** False while the view shows computed rows (jq transform, SQL): their fields cannot filter the file. */
@@ -32,9 +31,6 @@ export interface FieldsHost {
   addColumn(path: JsonPath): void;
   close(): void;
 }
-
-/** Above this many records the profile reads an even sample of them. */
-const MAX_PROFILE = 20_000;
 
 const TYPE_GLYPH: Record<FieldType, string> = { string: 'Aa', number: '12', boolean: 'T/F', null: '∅', object: '{ }', array: '[ ]' };
 
@@ -51,6 +47,12 @@ function pct(part: number, whole: number): string {
   return p > 0 && p < 1 ? '<1%' : p > 99 && p < 100 ? '>99%' : `${Math.round(p)}%`;
 }
 
+/** Bar i is in a picked range: "r3" is one bar, "r3-7" are several. */
+function inRange(key: string, i: number): boolean {
+  const m = /^r(\d+)(?:-(\d+))?$/.exec(key);
+  return !!m && i >= Number(m[1]) && i <= Number(m[2] ?? m[1]);
+}
+
 export class FieldsPanel {
   private fields: FieldStat[] = [];
   private records = 0;
@@ -62,8 +64,9 @@ export class FieldsPanel {
   private written = '';
   private rev = '';
   private search = '';
-  private run: AbortController | undefined;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  /** A drag over a histogram just ended: the click after it is not a click on a bar. */
+  private dragged = false;
+  private stopRun: (() => void) | undefined;
 
   constructor(
     readonly el: HTMLElement,
@@ -80,6 +83,7 @@ export class FieldsPanel {
       <div class="flds-foot dim" hidden></div>`;
     el.addEventListener('click', (e) => this.onClick(e));
     el.addEventListener('change', (e) => this.onChange(e));
+    el.addEventListener('pointerdown', (e) => this.onHistPointer(e));
     el.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') this.moveFocus(e);
       // Letters typed here are not the view's shortcuts (B, [ and ]).
@@ -112,9 +116,8 @@ export class FieldsPanel {
   }
 
   stop(): void {
-    this.run?.abort();
-    this.run = undefined;
-    clearTimeout(this.timer);
+    this.stopRun?.();
+    this.stopRun = undefined;
   }
 
   /** Called on every repaint of the view: cheap unless the records or the search changed. */
@@ -127,35 +130,22 @@ export class FieldsPanel {
     }
     const rev = this.host.revision();
     if (rev === this.rev) return;
-    const first = this.rev === '';
+    // The numbers on screen stay until the new ones are there; a new list starts with a sample.
+    const first = this.rev === '' || !this.fields.length;
     this.rev = rev;
-    clearTimeout(this.timer);
-    if (first) void this.profile();
-    else this.timer = setTimeout(() => void this.profile(), 300);
+    this.stop();
+    this.stopRun = runJob(new StepsJob(profileSteps(this.host, (p) => first && this.showProfile(p))), {
+      done: (job) => {
+        this.stopRun = undefined;
+        this.showProfile(job.value as Profile);
+      },
+    });
   }
 
-  private async profile(): Promise<void> {
-    this.run?.abort();
-    const run = new AbortController();
-    this.run = run;
-    const n = this.host.count();
-    const step = Math.max(1, n / MAX_PROFILE);
-    const total = Math.min(n, MAX_PROFILE);
-    const p = new FieldProfiler();
-    const done = await runSliced(
-      total,
-      (i) => {
-        const r = Math.min(n - 1, Math.floor(i * step));
-        if (this.host.isBlank(r)) return;
-        const v = this.host.value(r);
-        if (v !== undefined) p.add(v);
-      },
-      { signal: run.signal, budgetMs: 8 },
-    );
-    if (!done || run.signal.aborted) return;
-    this.fields = p.result();
+  private showProfile(p: Profile): void {
+    this.fields = p.fields;
     this.records = p.records;
-    this.sampled = n > MAX_PROFILE;
+    this.sampled = p.sampled;
     this.paint();
   }
 
@@ -209,12 +199,11 @@ export class FieldsPanel {
     let body = '';
     if (showsAsHistogram(f) && f.num) {
       const n = f.num;
-      const max = Math.max(...n.bins.map((b) => b.count));
+      const max = n.bins.reduce((m, b) => Math.max(m, b.count), 1);
       body = `<div class="flds-hist" role="group" aria-label="${esc(t('Distribution'))}">${n.bins
         .map((b, i) => {
-          const key = `r${i}`;
           const tip = `${num(b.from)} – ${num(b.to)} · ${b.count.toLocaleString()}`;
-          return `<button data-bin="${i}" aria-pressed="${!!picks?.has(key)}"${can && b.count ? '' : ' disabled'} title="${esc(tip)}" aria-label="${esc(tip)}"><i style="height:${b.count ? Math.max(6, (b.count / max) * 100) : 0}%"></i></button>`;
+          return `<button data-bin="${i}" aria-pressed="${[...(picks?.keys() ?? [])].some((k) => inRange(k, i))}"${can && b.count ? '' : ' disabled'} title="${esc(tip)}" aria-label="${esc(tip)}"><i style="height:${b.count ? Math.max(6, (b.count / max) * 100) : 0}%"></i></button>`;
         })
         .join('')}</div>
         <div class="flds-nums mono dim"><span>${esc(num(n.min))}</span><span>${esc(t('avg {0}', num(n.avg)))}</span><span>${esc(num(n.max))}</span></div>`;
@@ -228,6 +217,7 @@ export class FieldsPanel {
             <i style="width:${(v.count / max) * 100}%"></i></label>`;
         })
         .join('')}</div>`;
+      if (f.sampled) meta.push(t('values from a sample of the lines'));
       if (f.distinct > f.values.length) meta.push(t('top {0} shown', f.values.length));
     }
     const groupable = f.type !== 'object' && f.type !== 'array';
@@ -251,7 +241,9 @@ export class FieldsPanel {
 
   private onClick(e: MouseEvent): void {
     const btn = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
-    if (!btn) return;
+    const dragged = this.dragged;
+    this.dragged = false;
+    if (!btn || dragged) return;
     if (btn.classList.contains('flds-close')) {
       this.host.close();
       return;
@@ -264,10 +256,41 @@ export class FieldsPanel {
     } else if (btn.dataset.bin !== undefined && f.num) {
       const i = Number(btn.dataset.bin);
       const b = f.num.bins[i];
-      this.toggle(f, `r${i}`, rangeClause(f.path, b.from, b.to, i === f.num.bins.length - 1));
+      const range = [...(this.picked.get(f.label)?.keys() ?? [])].find((k) => k !== `r${i}` && inRange(k, i));
+      // A bar inside a dragged range: the click takes the range away.
+      this.toggle(f, range ?? `r${i}`, rangeClause(f.path, b.from, b.to, i === f.num.bins.length - 1));
     } else if (btn.dataset.act === 'group') this.host.groupBy(f.label);
     else if (btn.dataset.act === 'column') this.host.addColumn(f.path);
     else if (btn.dataset.act === 'copy') this.host.copy(pathToString(f.path));
+  }
+
+  /** Drag over the bars of a histogram: the range filters the lines while the pointer moves. */
+  private onHistPointer(e: PointerEvent): void {
+    this.dragged = false;
+    const btn = (e.target as HTMLElement).closest('[data-bin]') as HTMLButtonElement | null;
+    const f = btn && this.fieldOf(btn);
+    const box = btn?.parentElement?.getBoundingClientRect();
+    if (e.button !== 0 || !f?.num || !box || !this.host.canFilter()) return;
+    const { bins } = f.num;
+    const from = Number(btn?.dataset.bin);
+    let to = from;
+    let cancel: (() => void) | undefined;
+    const end = new AbortController();
+    const move = (m: PointerEvent) => {
+      const b = Math.max(0, Math.min(bins.length - 1, Math.floor(((m.clientX - box.left) / Math.max(1, box.width)) * bins.length)));
+      if (b === to) return;
+      to = b;
+      this.dragged = true;
+      const [lo, hi] = [Math.min(from, to), Math.max(from, to)];
+      cancel?.();
+      cancel = defer(() => {
+        this.picked.set(f.label, new Map([[`r${lo}-${hi}`, rangeClause(f.path, bins[lo].from, bins[hi].to, hi === bins.length - 1)]]));
+        this.applyPicked(f);
+      });
+    };
+    const { signal } = end;
+    window.addEventListener('pointermove', move, { signal });
+    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => end.abort(), { signal });
   }
 
   private onChange(e: Event): void {
@@ -283,6 +306,10 @@ export class FieldsPanel {
     if (!m.delete(key)) m.set(key, clause);
     if (m.size) this.picked.set(f.label, m);
     else this.picked.delete(f.label);
+    this.applyPicked(f);
+  }
+
+  private applyPicked(f: FieldStat): void {
     this.written = facetQuery([...this.picked.values()].map((x) => [...x.values()]));
     this.repaintItem(f);
     this.host.applyQuery(this.written);

@@ -4,6 +4,7 @@ import type { JsonPath } from '../shared/protocol';
 import { extractRecordEpochMs, formatDelta } from './inspect';
 import { esc, getAt, isContainer, isObj, pathToJq, plainText, RawNum, type JObj, type JVal } from './json';
 import type { DocModel } from './model';
+import { finish, ModelRows, RowJob } from './rows';
 
 const TRACE_KEY_RE =
   /(?:^|[_.\-])(?:trace_?id|request_?id|req_?id|correlation_?id|session_?id|conversation_?id|span_?id|parent_?id|job_?id|run_?id|task_?id|tx_?id)(?:$|[_.\-])/i;
@@ -39,6 +40,8 @@ export interface TraceWaterfall {
   traceValue: string;
   totalDurationMs: number;
   spans: TraceSpan[];
+  /** Records with this value; `spans` holds the first ones of them. */
+  total: number;
 }
 
 function readDurationMs(rec: JObj): number | undefined {
@@ -63,50 +66,68 @@ function readSpanLabel(rec: JObj, fallbackIdx: number): string {
   return `Record #${fallbackIdx + 1}`;
 }
 
-export function buildTraceWaterfall(model: DocModel, path: JsonPath, targetVal: JVal): TraceWaterfall {
-  const targetStr = plainText(targetVal);
-  const rawSpans: {
-    recordId: number;
-    epochMs?: number;
-    durMs?: number;
-    label: string;
-    level?: string;
-    isError: boolean;
-  }[] = [];
+/** Spans the view shows. */
+const MAX_SPANS = 2000;
 
-  const limit = Math.min(model.count, 500_000);
-  const fastNeedle =
-    !model.keepsAll && targetStr.length >= 2 && /^[\x20-\x7e]+$/.test(targetStr) && !/["\\]/.test(targetStr)
-      ? targetStr
-      : undefined;
-  for (let i = 0; i < limit; i++) {
-    if (model.isBlank(i)) continue;
-    if (fastNeedle !== undefined && !model.line(i).includes(fastNeedle)) continue;
-    const rec = model.scanValue(i);
-    if (!rec) continue;
-    const v = getAt(rec, path);
-    if (v === undefined || v === null || isContainer(v)) continue;
-    if (plainText(v) !== targetStr || typeof v !== typeof targetVal && !(v instanceof RawNum && targetVal instanceof RawNum)) {
-      if (plainText(v) !== targetStr) continue;
-    }
-    const obj = isObj(rec) ? (rec as JObj) : {};
+interface RawSpan {
+  recordId: number;
+  epochMs?: number;
+  durMs?: number;
+  label: string;
+  level?: string;
+  isError: boolean;
+}
+
+/** Collects the records whose field `path` has the value `targetVal`. */
+export class TraceJob extends RowJob {
+  private readonly spans: RawSpan[] = [];
+  private total = 0;
+
+  constructor(
+    model: DocModel,
+    private readonly path: JsonPath,
+    private readonly targetVal: JVal,
+  ) {
+    const rows = new ModelRows(model);
+    super(rows);
+    const want = plainText(targetVal);
+    const test = (rec: JVal) => {
+      const v = getAt(rec, path);
+      return v !== undefined && v !== null && !isContainer(v) && plainText(v) === want;
+    };
+    rows.filter({ kind: 'test', path, matches: test, ...(typeof targetVal === 'string' && !/^[-\d]|^(?:true|false)$/.test(want) ? { text: want } : {}) }, test);
+  }
+
+  protected add(): void {
+    if (++this.total > MAX_SPANS) return;
+    const rec = this.rows.record();
+    const obj = isObj(rec) ? rec : {};
     const lvl = typeof obj.level === 'string' ? obj.level : typeof obj.severity === 'string' ? obj.severity : typeof obj.status === 'string' ? obj.status : undefined;
     const statusNum = typeof obj.status === 'number' ? obj.status : typeof obj.statusCode === 'number' ? obj.statusCode : undefined;
     const isError =
       (lvl !== undefined && /err|fatal|crit|fail/i.test(lvl)) ||
       (statusNum !== undefined && statusNum >= 400) ||
       obj.error !== undefined;
-    rawSpans.push({
-      recordId: i,
+    this.spans.push({
+      recordId: this.rows.line,
       epochMs: extractRecordEpochMs(rec),
       durMs: isObj(rec) ? readDurationMs(obj) : undefined,
-      label: isObj(rec) ? readSpanLabel(obj, i) : plainText(rec).slice(0, 80),
+      label: isObj(rec) ? readSpanLabel(obj, this.rows.line) : plainText(rec).slice(0, 80),
       level: lvl ?? (statusNum !== undefined ? String(statusNum) : undefined),
       isError,
     });
-    if (rawSpans.length >= 2000) break;
   }
 
+  result(): TraceWaterfall {
+    return layoutSpans(this.spans, this.total, this.path, this.targetVal);
+  }
+}
+
+export function buildTraceWaterfall(model: DocModel, path: JsonPath, targetVal: JVal): TraceWaterfall {
+  return finish(new TraceJob(model, path, targetVal)).result();
+}
+
+function layoutSpans(rawSpans: RawSpan[], total: number, path: JsonPath, targetVal: JVal): TraceWaterfall {
   // Sort chronologically when timestamps are available, preserving file order on ties
   const hasTimestamps = rawSpans.some((s) => s.epochMs !== undefined);
   if (hasTimestamps) {
@@ -129,7 +150,8 @@ export function buildTraceWaterfall(model: DocModel, path: JsonPath, targetVal: 
     return { ...s, offsetMs, durationMs: inferredDur, hasExplicitDuration: s.durMs !== undefined };
   });
 
-  const totalDurationMs = Math.max(1, endMs - firstMs, ...computed.map((c) => c.offsetMs + c.durationMs));
+  const lengthMs = computed.reduce((m, c) => Math.max(m, c.offsetMs + c.durationMs), endMs - firstMs);
+  const totalDurationMs = Math.max(1, lengthMs);
   const spans: TraceSpan[] = computed.map((c) => {
     const leftPct = Math.min(98, (c.offsetMs / totalDurationMs) * 100);
     const rawW = (c.durationMs / totalDurationMs) * 100;
@@ -152,9 +174,10 @@ export function buildTraceWaterfall(model: DocModel, path: JsonPath, targetVal: 
   return {
     path,
     jqFilter: `${pathToJq(path)} == ${rhs}`,
-    traceValue: targetStr,
-    totalDurationMs: endMs > firstMs ? endMs - firstMs : Math.max(0, ...computed.map((c) => c.durationMs)),
+    traceValue: plainText(targetVal),
+    totalDurationMs: endMs > firstMs ? endMs - firstMs : computed.reduce((m, c) => Math.max(m, c.durationMs), 0),
     spans,
+    total,
   };
 }
 

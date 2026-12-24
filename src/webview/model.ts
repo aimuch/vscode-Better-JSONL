@@ -1,6 +1,7 @@
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { errorMessage, errorOffset, minifyJson, splitJsonValues, stripBom } from '../shared/jsonText';
 import type { JsonPath, TextChange } from '../shared/protocol';
+import { ColumnStore, SegmentBuilder, type Segment } from './columns';
 import type { ItemStore } from './items';
 import { compactJson, compileQuery, type Program } from './query';
 import {
@@ -19,6 +20,9 @@ import {
   type JObj,
   type JVal,
 } from './json';
+import { K_BLANK, K_ERROR, K_UNKNOWN, K_VALUE, LineBlock, lineStarts, NameList, scanLine, type ChunkScan } from './scan';
+
+export { K_BLANK, K_ERROR, K_UNKNOWN, K_VALUE };
 
 export type Parsed =
   | { kind: 'value'; value: JVal }
@@ -27,18 +31,21 @@ export type Parsed =
 
 const BLANK: Parsed = { kind: 'blank' };
 
-/** What is known about a record without parsing it again. */
-export const K_UNKNOWN = 0;
-export const K_VALUE = 1;
-export const K_ERROR = 2;
-export const K_BLANK = 3;
-
 /**
  * Above this size parsed records are not all kept: a bounded cache holds the recent ones.
  * It is the size at which a file becomes a "large file" (config.LARGE_FILE_BYTES in the host).
  */
 export const KEEP_ALL_BYTES = 50 * 1024 * 1024;
 const CACHE_RECORDS = 4000;
+/** Memory for the columns of a large file: a share of its size, and always at least this much. */
+const COLUMN_SHARE = 0.2;
+const COLUMN_BYTES = 16 * 1024 * 1024;
+/** Records the view scans before their columns join the others. */
+const RUN_RECORDS = 8192;
+/** Text decoded at once when lines are read one after another. */
+const WINDOW_BYTES = 256 * 1024;
+/** Text decoded at once for a search. */
+const BLOCK_BYTES = 4 * 1024 * 1024;
 /** Above this size a failed JSON.parse does not try the (slow) JSONC parser or the per-line check. */
 const FALLBACK_CHARS = 32 * 1024 * 1024;
 
@@ -53,6 +60,8 @@ export interface LineStore {
   /** Length of line i: characters (text store) or bytes (byte store). */
   size(i: number): number;
   blank(i: number): boolean;
+  /** Text of line i when many lines are read in order (a pass over the file). */
+  scanText?(i: number): string;
 }
 
 export class StringStore implements LineStore {
@@ -90,7 +99,8 @@ const NO_BYTES = new Uint8Array(0);
 export class ByteStore implements LineStore {
   private chunks: Uint8Array[] = [];
   private chunkStart: number[] = [];
-  private starts = new Float64Array(1 << 14);
+  /** Four bytes per line are enough until the file passes 4 GB. */
+  private starts: Uint32Array | Float64Array = new Uint32Array(1 << 14);
   private nStarts = 1;
   private lines = 0;
   private bomChecked = false;
@@ -101,6 +111,11 @@ export class ByteStore implements LineStore {
   /** Bytes the overlay adds to the file (it can be less than 0). */
   edited = 0;
   private readonly decoder = new TextDecoder('utf-8');
+  private readonly blockDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  /** The lines decoded last for scanText, and the line it expects next. */
+  private window: { first: number; block: LineBlock } | undefined;
+  private nextLine = -1;
+  private inOrder = 0;
   /** Bytes received. */
   total = 0;
   done = false;
@@ -109,71 +124,83 @@ export class ByteStore implements LineStore {
     return this.lines;
   }
 
-  private pushStart(pos: number): void {
-    if (this.nStarts === this.starts.length) {
-      const grown = new Float64Array(this.starts.length * 2);
+  /** Adds a piece whose line starts are known. `skip`: how many of them the piece before had already. */
+  private take(data: Uint8Array, found: ArrayLike<number>, skip: number, count: number): void {
+    const base = this.total;
+    const need = this.nStarts + count - skip;
+    const wide = base + data.length > 0xffffffff && this.starts instanceof Uint32Array;
+    if (need > this.starts.length || wide) {
+      const room = Math.max(need, this.starts.length * (need > this.starts.length ? 2 : 1));
+      const grown = wide || this.starts instanceof Float64Array ? new Float64Array(room) : new Uint32Array(room);
       grown.set(this.starts);
       this.starts = grown;
     }
-    this.starts[this.nStarts++] = pos;
+    const starts = this.starts;
+    let n = this.nStarts;
+    for (let k = skip; k < count; k++) starts[n++] = base + found[k];
+    this.nStarts = n;
+    this.chunks.push(data);
+    this.chunkStart.push(base);
+    this.total = base + data.length;
+    // A UTF-8 byte order mark is not part of the first line. It can arrive split over two chunks.
+    if (!this.bomChecked && this.total >= 3) {
+      this.bomChecked = true;
+      const b = this.bytes(0, 3);
+      if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) this.starts[0] = 3;
+    }
   }
 
-  append(data: Uint8Array, done: boolean): void {
-    if (data.length) {
-      const base = this.total;
-      this.chunks.push(data);
-      this.chunkStart.push(base);
-      let from = 0;
-      if (this.pendingCr) {
-        this.pendingCr = false;
-        if (data[0] === 10) {
-          this.starts[this.nStarts - 1] = base + 1;
-          from = 1;
-        }
-      }
-      if (data.indexOf(13, from) < 0) {
-        let p = data.indexOf(10, from);
-        while (p >= 0) {
-          this.pushStart(base + p + 1);
-          p = data.indexOf(10, p + 1);
-        }
-      } else {
-        for (let i = from; i < data.length; i++) {
-          const b = data[i];
-          if (b === 10) this.pushStart(base + i + 1);
-          else if (b === 13) {
-            if (i + 1 < data.length) {
-              if (data[i + 1] === 10) i++;
-              this.pushStart(base + i + 1);
-            } else {
-              this.pushStart(base + i + 1);
-              this.pendingCr = true;
-            }
-          }
-        }
-      }
-      this.total += data.length;
-      // A UTF-8 byte order mark is not part of the first line. It can arrive split over two chunks.
-      if (!this.bomChecked && this.total >= 3) {
-        this.bomChecked = true;
-        const b = this.bytes(0, 3);
-        if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) this.starts[0] = 3;
-      }
-    }
+  /** The piece before ended with CR: a LF at the start of this one belongs to the same line end. */
+  private joinCr(data: Uint8Array): boolean {
+    if (!this.pendingCr) return false;
+    this.pendingCr = false;
+    if (data[0] !== 10) return false;
+    this.starts[this.nStarts - 1] = this.total + 1;
+    return true;
+  }
+
+  private settle(done: boolean): void {
+    this.window = undefined;
     this.done = done;
     // The text after the last line break is a line only when the file is complete.
     this.lines = this.nStarts - 1 + (done && this.starts[this.nStarts - 1] < this.total ? 1 : 0);
   }
 
-  private bytes(a: number, b: number): Uint8Array {
-    if (b <= a) return NO_BYTES;
+  append(data: Uint8Array, done: boolean): void {
+    if (data.length) {
+      const found = lineStarts(data, this.joinCr(data) ? 1 : 0);
+      this.take(data, found.starts, 0, found.count);
+      this.pendingCr = found.endsWithCr;
+    }
+    this.settle(done);
+  }
+
+  /** Adds a piece that a worker has scanned. Returns the line that starts at the first of its line starts. */
+  appendScanned(data: Uint8Array, scan: ChunkScan, done: boolean): number {
+    const skip = data.length && this.joinCr(data) ? 1 : 0;
+    const first = this.nStarts - skip;
+    if (data.length) {
+      this.take(data, scan.starts, skip, scan.starts.length);
+      this.pendingCr = scan.endsWithCr;
+    }
+    this.settle(done);
+    return first;
+  }
+
+  private chunkAt(pos: number): number {
     let lo = 0;
     let hi = this.chunks.length - 1;
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
-      if (this.chunkStart[mid] <= a) lo = mid;
+      if (this.chunkStart[mid] <= pos) lo = mid;
       else hi = mid - 1;
     }
+    return lo;
+  }
+
+  private bytes(a: number, b: number): Uint8Array {
+    if (b <= a) return NO_BYTES;
+    const lo = this.chunkAt(a);
     const first = this.chunks[lo];
     const off = a - this.chunkStart[lo];
     if (off + (b - a) <= first.length) return first.subarray(off, off + (b - a));
@@ -215,6 +242,47 @@ export class ByteStore implements LineStore {
     this.overlay ??= new Map();
     this.edited += bytes.length - this.size(i);
     this.overlay.set(i, bytes);
+  }
+
+  /** Lines the view has changed: the bytes of the file do not hold their text. */
+  editedLines(): Iterable<number> {
+    return this.overlay?.keys() ?? [];
+  }
+
+  /**
+   * The lines from line i on, decoded at once (as many as end inside the same piece of the file, up to
+   * `max` bytes). Undefined when line i has to be read alone. Edited lines have their old text here.
+   */
+  block(i: number, max = BLOCK_BYTES): LineBlock | undefined {
+    if (i + 1 >= this.nStarts) return undefined;
+    const starts = this.starts;
+    const a = starts[i];
+    const c = this.chunkAt(a);
+    const from = this.chunkStart[c];
+    const end = Math.min(from + this.chunks[c].length, a + max);
+    let lo = i;
+    let hi = this.nStarts - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= end) lo = mid;
+      else hi = mid - 1;
+    }
+    if (lo === i) return undefined;
+    const data = this.chunks[c].subarray(a - from, starts[lo] - from);
+    return new LineBlock(this.blockDecoder.decode(data), data, starts, i, a, lo - i);
+  }
+
+  scanText(i: number): string {
+    const w = this.window;
+    this.inOrder = i === this.nextLine ? this.inOrder + 1 : 0;
+    this.nextLine = i + 1;
+    if (this.overlay?.has(i)) return this.text(i);
+    if (w && i >= w.first && i < w.first + w.block.lines) return w.block.line(i - w.first);
+    if (this.inOrder < 3) return this.text(i);
+    const block = this.block(i, WINDOW_BYTES);
+    if (!block) return this.text(i);
+    this.window = { first: i, block };
+    return block.line(0);
   }
 
   /** Bytes of line i without the line feed and without a carriage return before it. */
@@ -283,6 +351,7 @@ export class ByteStore implements LineStore {
     const dec = new TextDecoder('utf-8');
     const parts: string[] = [];
     const chunks = this.chunks;
+    this.window = undefined;
     this.chunks = [];
     this.chunkStart = [];
     for (let c = 0; c < chunks.length; c++) {
@@ -322,8 +391,7 @@ export class DocModel {
   columns: string[] = [];
   hasNonObject = false;
   private readonly colSet = new Set<string>();
-  private scanCols: string[] = [];
-  private readonly scanSet = new Set<string>();
+  private scanNames = new NameList();
   private scanNonObj = false;
   private colsFinal = false;
   /** Grows when a record turns out to be invalid. The Formatted view gives those records two rows. */
@@ -332,6 +400,14 @@ export class DocModel {
   revision = 0;
   /** True when multi-line concatenated JSON values were unpacked into virtual records. */
   concatenated = false;
+  /** Large files: one typed column per scalar field (see columns.ts). */
+  private readonly cols: ColumnStore | undefined;
+  /** Size the file will have when it has loaded, if it is known. */
+  expectedBytes = 0;
+  /** Pieces scanned by a worker that wait for their turn, by their first line. */
+  private readonly pieces = new Map<number, ChunkScan>();
+  /** The records the view itself scans, until their columns join the others. */
+  private run: { from: number; rows: number; builder: SegmentBuilder } | undefined;
   private concatFileLines: Int32Array | undefined;
 
   /** `src`: the text, the byte store of a large file, or the records of a JSON Lines document (with `endsWithEol`). */
@@ -352,6 +428,7 @@ export class DocModel {
       this.knownBytes = -1;
       this.limited = true;
       this.kinds = new Uint8Array(Math.max(1024, src.count));
+      if (isJsonl) this.cols = new ColumnStore(COLUMN_BYTES);
       return;
     }
     this.large = false;
@@ -457,29 +534,80 @@ export class DocModel {
     if (!this.loading && this.bytes <= KEEP_ALL_BYTES) this.limited = false;
   }
 
-  /** Record i changed: what was known about it is gone, and the scan reads it again. */
-  forget(i: number): void {
+  /**
+   * The typed columns, when they cover every record. Undefined when the records must be read: a small
+   * file (its records are in memory), a scan that still runs, or lines that are not objects.
+   */
+  get columnStore(): ColumnStore | undefined {
+    const c = this.cols;
+    return c && !this.loading && c.rows >= this.count && !this.scanNonObj && !this.hasNonObject ? c : undefined;
+  }
+
+  /** The bytes of a large JSON Lines file, when they are what the records are read from. */
+  get byteStore(): ByteStore | undefined {
+    return this.store instanceof ByteStore ? this.store : undefined;
+  }
+
+  /** Bytes the columns take. */
+  get columnBytes(): number {
+    return this.cols?.bytes ?? 0;
+  }
+
+  /** What is known about each record (K_*), by record number. */
+  recordKinds(): Uint8Array {
+    if (this.kinds.length < this.count) this.growKinds(this.count);
+    return this.kinds;
+  }
+
+  /** What was known about record i is gone. */
+  private forget(i: number): void {
     const k = this.kinds[i];
     if (k === K_BLANK) this.blank--;
     else if (k === K_ERROR) this.errors--;
     else if (k === K_VALUE) this.valid--;
     if (i < this.kinds.length) this.kinds[i] = 0;
     this.cache.delete(i);
-    if (this.scanned > i) {
-      this.scanned = 0;
-      this.scanCols = [];
-      this.scanSet.clear();
-      this.scanNonObj = false;
-      this.colsFinal = false;
-    }
     this.errorsVersion++;
     this.revision++;
   }
 
+  private oneRecord(i: number): Segment | undefined {
+    const p = this.scanParsed(i);
+    if (p.kind !== 'value' || !isObj(p.value)) return undefined;
+    const b = new SegmentBuilder(1);
+    b.add(0, p.value, false);
+    return b.finish();
+  }
+
   /** A large file: line i was written by the view. */
   replaceLine(i: number, text: string): void {
+    this.flushRun();
+    // The columns can be ahead of the scan, when it runs again for the list of fields.
+    const inColumns = !!this.cols && i < this.cols.rows;
+    const seen = i < this.scanned || inColumns;
+    const old = seen ? this.oneRecord(i) : undefined;
+    const namesBefore = new Set(topNames(old));
     (this.store as ByteStore).replaceLine(i, text);
     this.forget(i);
+    // A worker scanned the old text of this line: the view scans that piece itself.
+    for (const [first, piece] of this.pieces) if (i >= first && i < first + piece.kinds.length) this.pieces.delete(first);
+    if (!seen) return;
+    const next = this.oneRecord(i);
+    const p = this.scanParsed(i);
+    if (p.kind === 'value' && !isObj(p.value)) this.scanNonObj = this.hasNonObject = true;
+    if (inColumns) this.cols?.replaceRow(i, old, next);
+    const names = topNames(next);
+    // The same fields as before: the list of columns stays. Else it is made again, in file order.
+    if (names.length === namesBefore.size && names.every((k) => namesBefore.has(k)) && !this.scanNonObj && this.cols?.knowsAllFields) return;
+    this.restartScan();
+  }
+
+  /** The scan makes the list of fields again. The columns stay: they are up to date. */
+  private restartScan(): void {
+    this.scanned = 0;
+    this.scanNames = new NameList();
+    this.scanNonObj = false;
+    this.colsFinal = false;
   }
 
   /**
@@ -490,9 +618,32 @@ export class DocModel {
     const store = this.store as ByteStore;
     const open = store.openEnd;
     const last = store.count - 1;
+    if (open && last >= 0) this.flushRun();
+    const cols = this.cols;
+    // The columns can be ahead of the scan, when it runs again for the list of fields.
+    if (open && last >= 0 && (this.scanned > last || (cols && cols.rows > last))) {
+      const old = this.oneRecord(last);
+      if (cols && cols.rows > last) {
+        cols.replaceRow(last, old, undefined);
+        cols.rows = last;
+      }
+      // Only that line had one of its fields, or it was not an object: what the scan found is outdated.
+      const gone = old ? topNames(old).some((k) => !cols?.stats([k])?.count) : this.kinds[last] === K_VALUE;
+      if (gone) this.restartScan();
+      else this.scanned = Math.min(this.scanned, last);
+    }
     store.append(data, true);
+    // The new records can bring new fields.
+    this.colsFinal = false;
+    this.columns = [...this.columns];
     if (open && last >= 0) this.forget(last);
     else this.revision++;
+  }
+
+  /** The next piece of a file that loads, scanned by a worker. */
+  appendScanned(data: Uint8Array, scan: ChunkScan, done: boolean): void {
+    const first = (this.store as ByteStore).appendScanned(data, scan, done);
+    if (scan.kinds.length) this.pieces.set(first, scan);
   }
 
   /** One JSON value too large for memory, shown as the items of its array (see items.ts). */
@@ -549,6 +700,11 @@ export class DocModel {
     return this.store.text(i);
   }
 
+  /** The text of line i for a pass over all lines. */
+  scanText(i: number): string {
+    return this.store.scanText ? this.store.scanText(i) : this.store.text(i);
+  }
+
   head(i: number, max: number): string {
     return this.store.head(i, max);
   }
@@ -594,7 +750,7 @@ export class DocModel {
 
   /** Parsed result of record i for a pass over all records: a limited cache is left alone. */
   scanParsed(i: number): Parsed {
-    return this.cache.get(i) ?? (this.limited ? this.parse(i) : this.get(i));
+    return this.cache.get(i) ?? (this.limited ? this.parse(i, this.scanText(i)) : this.get(i));
   }
 
   /** The value of record i for a pass over all records: a limited cache is left alone. */
@@ -607,29 +763,94 @@ export class DocModel {
   parseSome(budgetMs: number): boolean {
     const end = performance.now() + budgetMs;
     const n = this.count;
+    // The columns outlive a second scan (for the list of fields after an edit).
+    const store = this.cols;
     while (this.scanned < n) {
+      const piece = this.pieces.get(this.scanned);
+      if (piece) {
+        this.takePiece(this.scanned, piece);
+        if (performance.now() > end) break;
+        continue;
+      }
       const i = this.scanned++;
-      // A limited cache is for the records on screen: the scan does not fill it.
-      const v = this.scanValue(i);
+      const v = this.scanRecord(i, !!store && store.rows <= i);
       if (v !== undefined) {
         if (!isObj(v)) this.scanNonObj = true;
-        else {
-          for (const k in v) {
-            if (!this.scanSet.has(k)) {
-              this.scanSet.add(k);
-              this.scanCols.push(k);
-            }
-          }
-        }
+        else this.scanNames.add(v);
       }
       if ((i & 63) === 63 && performance.now() > end) break;
     }
-    if (this.complete && !this.colsFinal) {
-      this.colsFinal = true;
-      this.columns = this.scanCols;
+    if (this.complete) {
+      this.flushRun();
+      if (!this.colsFinal) {
+        this.colsFinal = true;
+        this.columns = [...this.scanNames.names];
+        this.cols?.trim();
+      }
       this.hasNonObject = this.scanNonObj;
     }
     return this.complete;
+  }
+
+  /** Reads record i for the scan and puts it into the columns. */
+  private scanRecord(i: number, column: boolean): JVal | undefined {
+    const hit = this.cache.get(i);
+    let v: JVal | undefined;
+    let risky = false;
+    if (hit) v = hit.kind === 'value' ? hit.value : undefined;
+    else if (this.limited) {
+      // A limited cache is for the records on screen: the scan does not fill it.
+      const p = scanLine(this.scanText(i));
+      if (p.kind === K_VALUE) {
+        v = p.value;
+        risky = p.risky;
+      }
+      this.noteKind(i, p.kind, v);
+    } else v = this.value(i);
+    if (!column) return v;
+    if (this.run && (i !== this.run.from + this.run.rows || this.run.rows >= RUN_RECORDS)) this.flushRun();
+    this.run ??= { from: i, rows: 0, builder: new SegmentBuilder(RUN_RECORDS) };
+    if (v !== undefined && isObj(v)) this.run.builder.add(this.run.rows, v, risky);
+    this.run.rows++;
+    return v;
+  }
+
+  private flushRun(): void {
+    const run = this.run;
+    if (!run || !this.cols) return;
+    this.run = undefined;
+    this.fitColumns();
+    this.cols.merge(run.builder.finish(run.rows), run.from);
+  }
+
+  private fitColumns(): void {
+    this.cols?.setBudget(Math.max(COLUMN_BYTES, COLUMN_SHARE * Math.max(this.bytes, this.expectedBytes)));
+  }
+
+  /** Lines [first, first + kinds.length) were scanned by a worker. */
+  private takePiece(first: number, piece: ChunkScan): void {
+    this.pieces.delete(first);
+    this.flushRun();
+    const { kinds } = piece;
+    this.growKinds(first + kinds.length);
+    let errors = false;
+    for (let k = 0; k < kinds.length; k++) {
+      if (this.kinds[first + k]) continue;
+      const kind = (this.kinds[first + k] = kinds[k]);
+      if (kind === K_VALUE) this.valid++;
+      else if (kind === K_BLANK) this.blank++;
+      else {
+        this.errors++;
+        errors = true;
+      }
+    }
+    if (errors) this.errorsVersion++;
+    if (piece.nonObject) this.scanNonObj = this.hasNonObject = true;
+    this.scanNames.addNames(piece.names);
+    if (!this.colsFinal) for (const k of piece.names) this.addColumn(k);
+    this.fitColumns();
+    this.cols?.merge(piece.segment, first);
+    this.scanned = first + kinds.length;
   }
 
   /** Records with errors that are known so far, in file order. All of them once the scan is complete. */
@@ -689,41 +910,45 @@ export class DocModel {
     return map;
   }
 
-  private parse(i: number): Parsed {
-    const p = this.kinds[i] === K_BLANK ? BLANK : tryParse(this.store.text(i));
+  private parse(i: number, text = this.kinds[i] === K_BLANK ? '' : this.store.text(i)): Parsed {
+    const p = tryParse(text);
     this.note(i, p);
     return p;
   }
 
-  /** Records the kind of record i the first time it is seen. */
   private note(i: number, p: Parsed): void {
-    if (i >= this.kinds.length) {
-      const grown = new Uint8Array(Math.max(this.count, this.kinds.length * 2, i + 1));
-      grown.set(this.kinds);
-      this.kinds = grown;
-    }
+    if (p.kind === 'value') this.noteKind(i, K_VALUE, p.value);
+    else this.noteKind(i, p.kind === 'blank' ? K_BLANK : K_ERROR);
+  }
+
+  private growKinds(n: number): void {
+    if (n <= this.kinds.length) return;
+    const grown = new Uint8Array(Math.max(this.count, this.kinds.length * 2, n));
+    grown.set(this.kinds);
+    this.kinds = grown;
+  }
+
+  /** Records the kind of record i the first time it is seen. */
+  private noteKind(i: number, kind: number, value?: JVal): void {
+    this.growKinds(i + 1);
     if (this.kinds[i]) return;
-    if (p.kind === 'blank') {
-      this.kinds[i] = K_BLANK;
-      this.blank++;
-    } else if (p.kind === 'error') {
-      this.kinds[i] = K_ERROR;
+    this.kinds[i] = kind;
+    if (kind === K_BLANK) this.blank++;
+    else if (kind === K_ERROR) {
       this.errors++;
       this.errorsVersion++;
     } else {
-      this.kinds[i] = K_VALUE;
       this.valid++;
-      if (this.colsFinal) return;
-      if (!isObj(p.value)) this.hasNonObject = true;
-      else {
-        for (const k in p.value) {
-          if (!this.colSet.has(k)) {
-            this.colSet.add(k);
-            this.columns.push(k);
-          }
-        }
-      }
+      if (this.colsFinal || value === undefined) return;
+      if (!isObj(value)) this.hasNonObject = true;
+      else for (const k in value) this.addColumn(k);
     }
+  }
+
+  private addColumn(name: string): void {
+    if (this.colSet.has(name)) return;
+    this.colSet.add(name);
+    this.columns.push(name);
   }
 
   private parseWhole(text: string): Parsed {
@@ -739,6 +964,8 @@ export class DocModel {
     return p;
   }
 }
+
+const topNames = (seg: Segment | undefined): string[] => (seg?.columns ?? []).filter((c) => c.path.length === 1).map((c) => c.path[0]);
 
 /** Line ends as the text editor reads them: CR LF, LF, or a CR alone. */
 const EOL = /\r\n|\r|\n/;
@@ -995,14 +1222,14 @@ export function matchesPathValue(v: JVal | undefined, op: Op | undefined, rawWan
 
 export function matchesRecord(model: DocModel, i: number, q: Query): boolean {
   if (!q.text) return true;
-  if (q.re) return q.re.test(model.line(i));
+  if (q.re) return q.re.test(model.scanText(i));
   if (q.error && q.regex) return false;
   if (q.program) {
     const rec = model.scanValue(i);
     return rec !== undefined && q.program.matches(rec);
   }
   if (!q.path) {
-    const line = model.line(i);
+    const line = model.scanText(i);
     const hay = q.caseSensitive ? line : line.toLowerCase();
     if (hay.includes(q.text)) return true;
     if (!q.literal && q.text.includes('": ')) {

@@ -15,8 +15,8 @@ import type {
 import { valueSpan } from '../locate';
 import { ByteJsonError, parseJsonBytes } from './byteJson';
 import { collectFieldCandidates, getSearchCompletions, type CompletionItem, type FieldInfo } from './autocomplete';
-import { detectConversation, renderConversationHtml, renderSideBySideEvalHtml } from './chatReader';
-import { diffDatasets, parseDatasetRecords } from './datasetDiff';
+import { detectConversation, renderConversationHtml } from './chatReader';
+import { defer, runJob, SLICE_MS, StepsJob } from './compute';
 import { indexItems, ItemStore } from './items';
 import { diffValues, type Difference } from './diff';
 import { csvRow, inferSqlColumnTypes, mdDivider, mdRow, sqlCreateTable, sqlInsertBatch, tsvRow } from './exporter';
@@ -25,8 +25,6 @@ import {
   detectImageDataUrl,
   extractRecordEpochMs,
   formatDecodedSummary,
-  formatDelta,
-  parseTimestampMs,
   renderImagePreviewHtml,
   renderMarkdownSafe,
   tryUnpackJsonString,
@@ -40,7 +38,6 @@ import {
   isArr,
   isContainer,
   isObj,
-  parsePath,
   pathToJq,
   pathToString,
   RawNum,
@@ -51,18 +48,18 @@ import {
 import { ChartsModal } from './modals/chartsModal';
 import { CommandPaletteModal, type PaletteCommand } from './modals/paletteModal';
 import { SchemaValidateModal } from './modals/schemaValidateModal';
-import { computeCrossTab, computePivot, discoverFieldPaths, renderCrossTabHtml, renderPivotTableHtml, type CrossTabResult } from './pivot';
-import { analyzeDataQuality } from './quality';
-import { compactJson, compileQuery, pathOf, type Out, type Program } from './query';
+import { AnalysisPanels } from './panels/analysis';
+import { allRows, matchInputs, matchPlaces, projectAtOnce, projectSteps, type Projection } from './queryRun';
+import { compactJson, compileQuery } from './query';
+import { RecordSearch } from './recordSearch';
 import { redactJsonLine, redactValue } from './redact';
+import { ListRows, ModelRows, type Rows } from './rows';
 import {
   ByteStore,
   DocModel,
   dropLastEmpty,
   KEEP_ALL_BYTES,
   lowerBound,
-  matchesPathValue,
-  matchesRecord,
   parseQuery,
   patchLines,
   stepIn,
@@ -70,7 +67,7 @@ import {
   tryParse,
   type Query,
 } from './model';
-import { profileFields, sampleIds, suggestGroup, suggestMetric } from './fields';
+import { sampleIds } from './fields';
 import { FieldsPanel } from './fieldsPanel';
 import { icon } from './icons';
 import {
@@ -82,11 +79,15 @@ import {
   emitRustSerde,
   emitTypeScript,
   emitZod,
-  inferSchema,
+  SchemaJob,
+  type SchemaNode,
 } from './schema';
-import { executeSql, isSqlQueryText, parseSql } from './sql';
+import { isSqlQueryText, MAX_SQL_ROWS, parseSql, SqlJob, type SqlQuery } from './sql';
+import type { ChunkScan } from './scan';
+import { ScanPool } from './scanPool';
 import { SettingsPanel } from './settings';
-import { buildTimeline, detectTimeColumn, formatShortTime, renderTimelineHtml, type TimelineData } from './timeline';
+import { detectTimeColumn, formatShortTime, renderTimelineHtml, selectedBuckets, TimelineJob, type TimelineData } from './timeline';
+import { TimeSearch } from './goto';
 import { FormattedView } from './views/formatted';
 import { GraphView } from './views/graph';
 import { GridView, promotedColId } from './views/grid';
@@ -105,8 +106,8 @@ import {
   type PopoverId,
   type QuerySyntaxMode,
 } from './stateMachines';
-import { closeX, emptyState, toast } from './ui';
-import { buildTraceWaterfall, isTraceCandidate, renderWaterfallHtml } from './waterfall';
+import { closeX, toast } from './ui';
+import { isTraceCandidate,  } from './waterfall';
 
 export interface View {
   readonly el: HTMLElement;
@@ -232,7 +233,6 @@ interface SavedStore extends Partial<DocSaved> {
 
 const MAX_SAVED_DOCS = 15;
 const MAX_QUERY_HISTORY = 20;
-const MAX_PROJECTED_ROWS = 100_000;
 const SAMPLE_SIZE = 100;
 
 /** Toolbar layouts from narrow to wide: `mini` and `tiny` move more buttons into the Analyze menu. */
@@ -269,35 +269,6 @@ const BIG_JSON_BYTES = 8 * 1024 * 1024;
 const MAX_RANGE = 2000;
 const NO_FOLDS: ReadonlySet<string> = new Set();
 
-/** Milliseconds of background work before the view gets its turn again. */
-const SLICE_MS = 12;
-
-const tasks = new Map<number, () => void>();
-let nextTask = 1;
-const channel = new MessageChannel();
-channel.port1.onmessage = (e: MessageEvent<number>) => {
-  const fn = tasks.get(e.data);
-  tasks.delete(e.data);
-  fn?.();
-};
-
-/**
- * Runs `fn` in a new task and returns a function that cancels it.
- * The task is a message, not a timer: the browser slows timers down a lot in a window that is
- * in the background or covered, and a scan or search of a large file would almost stop there.
- * Input and painting still come between two tasks. `waitMs` asks for a real pause (a timer).
- */
-export function defer(fn: () => void, waitMs = 0): () => void {
-  if (waitMs > 0) {
-    const timer = setTimeout(fn, waitMs);
-    return () => clearTimeout(timer);
-  }
-  const id = nextTask++;
-  tasks.set(id, fn);
-  channel.port2.postMessage(id);
-  return () => tasks.delete(id);
-}
-
 const VIEWS: { id: ViewKind; label: string }[] = [
   { id: 'formatted', label: 'Formatted' },
   { id: 'grid', label: 'Grid' },
@@ -324,7 +295,6 @@ export class App {
   private chars = 0;
   query: Query = { raw: '', text: '' };
   matches: number[] = [];
-  matchSet = new Set<number>();
   /** One JSON document: the members that match, as path keys in document order (see model.TreeSearch). */
   treeMatches: string[] = [];
   /** The tree search stopped at its limit: there may be more matches. */
@@ -343,8 +313,13 @@ export class App {
   searching = false;
   private searchPct = 0;
   private stopSearch: (() => void) | undefined;
+  /** Ends the running search and shows what it found so far. */
+  private cancelSearch: (() => void) | undefined;
   /** Large file: the bytes received so far, and what they are shown as. */
   private loadStore: ByteStore | undefined;
+  private scanPool: ScanPool | undefined;
+  /** A worker died: the view scans files itself from now on. */
+  private noWorkers = false;
   private loadMode: 'undecided' | 'jsonl' | 'json' = 'undecided';
   private lastLoadPaint = 0;
   private persistTimer: ReturnType<typeof setTimeout> | undefined;
@@ -380,6 +355,7 @@ export class App {
   private acIndex = -1;
 
   private timelineData: TimelineData | undefined;
+  private readonly panels = new AnalysisPanels(this);
   private chartsModal: ChartsModal | undefined;
   private validateModal: SchemaValidateModal | undefined;
   private paletteModal: CommandPaletteModal | undefined;
@@ -391,7 +367,8 @@ export class App {
   private facetQuery = '';
   private timelineModelRef: unknown;
   private timelineModelRev = -1;
-  private timelineBrushStart = -1;
+  /** Changes when the times of a large file have been read: rows filtered by time are then known. */
+  private timelineRev = 0;
 
   private readonly root: HTMLElement;
   private toolbar!: HTMLElement;
@@ -403,7 +380,8 @@ export class App {
   private stopScan: (() => void) | undefined;
   private stopExpand: (() => void) | undefined;
   private reportTimer: ReturnType<typeof setTimeout> | undefined;
-  private searchTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Cancels the search that is about to start for the text just typed. */
+  private cancelTyped: (() => void) | undefined;
   private lastStatsPaint = 0;
   private settings: SettingsPanel | undefined;
   private readonly darkMedia = window.matchMedia('(prefers-color-scheme: dark)');
@@ -437,6 +415,10 @@ export class App {
     this.post({ type: 'ready' });
   }
 
+  panel(cls: string): HTMLElement {
+    return this.root.querySelector(`.${cls}`) as HTMLElement;
+  }
+
   private modalElement(id: ModalId): HTMLElement | null {
     if (id === 'charts') return this.chartsModal?.el ?? null;
     if (id === 'validate') return this.validateModal?.el ?? null;
@@ -457,6 +439,7 @@ export class App {
   }
 
   private hideModalDom(id: ModalId): void {
+    this.panels.stop();
     if (id === 'settings') {
       if (this.settings?.open) this.settings.close();
       return;
@@ -511,14 +494,14 @@ export class App {
     }
   }
 
-  private activateModal(id: ModalId): void {
+  activateModal(id: ModalId): void {
     const tr = this.overlays.openModal(id, document.activeElement);
     if (tr.closePopover) this.hidePopoverDom(tr.closePopover);
     if (tr.closeModal) this.hideModalDom(tr.closeModal);
     this.syncAxDomAttributes();
   }
 
-  private deactivateModal(id: ModalId, restoreFocus = true): void {
+  deactivateModal(id: ModalId, restoreFocus = true): void {
     this.hideModalDom(id);
     const tr = this.overlays.closeModal(id);
     this.syncAxDomAttributes();
@@ -726,7 +709,7 @@ export class App {
   }
 
   globalFilterSig(): string {
-    return `${this.state.bookmarkedOnly ? 1 : 0}|${this.bookmarksRev}|${this.state.timelineRange ? this.state.timelineRange.join(':') : ''}|${this.state.subsetFilter ? `${this.subsetRev}:${this.state.subsetFilter.ids.size}` : ''}`;
+    return `${this.state.bookmarkedOnly ? 1 : 0}|${this.bookmarksRev}|${this.state.timelineRange ? `${this.state.timelineRange.join(':')}:${this.timelineRev}` : ''}|${this.state.subsetFilter ? `${this.subsetRev}:${this.state.subsetFilter.ids.size}` : ''}`;
   }
 
   passesGlobalRowFilter(r: number): boolean {
@@ -817,6 +800,7 @@ export class App {
         }
         this.chars = m.text.length;
         this.swap(new DocModel(m.text, this.doc.isJsonl, m.bytes, false, this.model.detectedJsonl), m.version);
+        this.askForMore();
         break;
       case 'edit':
         if (this.baseModel) {
@@ -824,6 +808,7 @@ export class App {
           this.baseModel = undefined;
         }
         this.applyEdit(m.base, m.version, m.changes, m.eol, m.lineCount, m.chars);
+        this.askForMore();
         break;
       case 'selection':
         if (this.isProjected) break;
@@ -860,10 +845,10 @@ export class App {
         this.onEditResult(m.ok, m.message, m.line, m.text, m.cell, m.batch);
         break;
       case 'fileDiff':
-        if (this.views && this.model) this.openFileDiffPanel(m.otherName, m.otherText);
+        if (this.views && this.model) this.panels.openFileDiff(m.otherName, m.otherText);
         break;
       case 'streamFileDiff':
-        if (this.views && this.model) this.openStreamFileDiffPanel(m);
+        if (this.views && this.model) this.panels.openStreamFileDiff(m);
         break;
       case 'schemaLoaded':
         this.validateModal?.setSchemaFromHost(m.name, m.text);
@@ -883,7 +868,7 @@ export class App {
     this.bootError = false;
     this.baseModel = undefined;
     this.transformMode = false;
-    this.timelineData = undefined;
+    this.dropTimeline();
     this.overlays.reset();
     this.mutation = { kind: 'idle' };
     this.doc = doc;
@@ -961,7 +946,6 @@ export class App {
     this.rangeCapped = false;
     this.query = { raw: '', text: '' };
     this.matches = [];
-    this.matchSet = new Set();
     this.matchesVersion++;
     this.buildShell();
     this.applyTheme();
@@ -981,7 +965,7 @@ export class App {
     this.bootError = false;
     this.baseModel = undefined;
     this.transformMode = false;
-    this.timelineData = undefined;
+    this.dropTimeline();
     this.overlays.reset();
     this.mutation = { kind: 'idle' };
     this.doc = doc;
@@ -1006,10 +990,29 @@ export class App {
     this.syncAxDomAttributes();
   }
 
+  /** The next piece of a loading file. After the first one (it is on screen at once), workers scan them. */
   private onChunk(version: number, data: Uint8Array, done: boolean): void {
+    if (!this.loadStore || version !== this.version) return;
+    if (!this.scanPool && !this.noWorkers && this.loadMode === 'jsonl' && this.views && this.model.loading && !done) {
+      this.scanPool = new ScanPool(
+        (d, scan, last) => this.takeChunk(d, scan, last),
+        () => {
+          this.noWorkers = true;
+          this.post({ type: 'reload' });
+        },
+      );
+    }
+    if (this.scanPool) this.scanPool.push(data, done);
+    else this.takeChunk(data, undefined, done);
+  }
+
+  private takeChunk(data: Uint8Array, scan: ChunkScan | undefined, done: boolean): void {
     const store = this.loadStore;
-    if (!store || version !== this.version) return;
-    store.append(data, done);
+    const { version } = this;
+    if (!store) return;
+    if (scan) this.model.appendScanned(data, scan, done);
+    else store.append(data, done);
+    if (done) this.scanPool = undefined;
     if (this.loadMode === 'undecided') {
       // A .json file: one value per line (JSON Lines) can be shown while it loads; one JSON value needs the whole file.
       const first = store.firstLine(8 * 1024 * 1024);
@@ -1022,6 +1025,7 @@ export class App {
       if (!this.views) {
         const model = new DocModel(store, true);
         model.detectedJsonl = !this.doc.isJsonl;
+        model.expectedBytes = this.doc.large?.gzip ? 0 : (this.doc.large?.bytes ?? 0);
         this.start(model);
       }
       if (done) {
@@ -1106,6 +1110,11 @@ export class App {
     this.swap(next, version);
   }
 
+  /** Tells the host that a change is on screen: it sends the next ones, together, only then. */
+  private askForMore(): void {
+    defer(() => this.post({ type: 'updated' }));
+  }
+
   /** The document changed: `model` takes the place of the one on screen. */
   private swap(model: DocModel, version: number): void {
     this.version = version;
@@ -1113,7 +1122,7 @@ export class App {
     // Records that did not change keep their parse results, folds and selection.
     const map = model.adopt(this.model);
     this.model = model;
-    this.timelineData = undefined;
+    this.dropTimeline();
     model.parseSome(FIRST_SCAN_MS);
     const n = model.count;
     const s = this.state;
@@ -1184,44 +1193,6 @@ export class App {
     }
   }
 
-  private runOverInputs(
-    srcModel: DocModel,
-    program: Program,
-    finish: (out: number[], tree?: { matches: string[]; capped: boolean }) => void,
-  ): void {
-    const recordsOf = function* (): Generator<Out> {
-      if (!srcModel.isJsonl) {
-        const root = srcModel.value(0);
-        if (root !== undefined) yield { v: root, p: null };
-        return;
-      }
-      for (let i = 0; i < srcModel.count; i++) {
-        const v = srcModel.scanValue(i);
-        if (v !== undefined) yield { v, p: { up: null, k: i } };
-      }
-    };
-    const notes: string[] = [];
-    const records = new Set<number>();
-    const places = new Set<string>();
-    try {
-      const run = (program.runWith as NonNullable<Program['runWith']>)(null, { [Symbol.iterator]: recordsOf });
-      const loose: string[] = [];
-      for (const o of run.outs) {
-        const path = o.p === undefined ? undefined : pathOf(o.p);
-        if (path === undefined || (srcModel.isJsonl && !path.length)) {
-          if (loose.length < 3) loose.push(compactJson(o.v).slice(0, 80));
-        } else if (srcModel.isJsonl) records.add(path[0] as number);
-        else places.add(path.reduce<string>((k, seg) => childKey(k, seg), ''));
-      }
-      if (run.capped) notes.push(t('The query stopped: too many results'));
-      if (loose.length) notes.push(t('Result: {0}', loose.join(', ')));
-    } catch (e) {
-      notes.push(`jq: ${errorMessage(e)}`);
-    }
-    finish([...records].sort((a, b) => a - b), srcModel.isJsonl ? undefined : { matches: [...places], capped: false });
-    this.queryNotes = notes;
-  }
-
   /** Tells the host what the document is shown as, so both sides read line numbers the same way. */
   private postMode(): void {
     const src = this.baseModel ?? this.model;
@@ -1234,6 +1205,11 @@ export class App {
   }
 
   private stopJobs(): void {
+    this.panels.stop();
+    this.stopTimeline?.();
+    this.stopGoto?.();
+    this.scanPool?.stop();
+    this.scanPool = undefined;
     this.stopScan?.();
     this.stopSearch?.();
     this.stopExpand?.();
@@ -1479,7 +1455,7 @@ export class App {
     // A large file: the host wrote the line on disk; the view shows it at once.
     if (ok && line !== undefined && text !== undefined && this.model?.large && line < this.model.count) {
       this.model.replaceLine(line, text);
-      this.timelineData = undefined;
+      this.dropTimeline();
       this.startSearch(() => this.repaint());
       this.startBackground();
       this.activeView.refresh();
@@ -1899,49 +1875,15 @@ ${closeX()}      </div>
   }
 
   private openSchemaGenerator(): void {
-    const m = this.model;
-    const recordsIter = (function* (app: App): Generator<JVal> {
-      if (!m.isJsonl) {
-        const root = m.value(0);
-        if (root === undefined) return;
-        if (isArr(root) && root.length > 0) {
-          for (const item of root) yield item;
-        } else {
-          yield root;
-        }
-        return;
-      }
-      if (app.state.view === 'grid') {
-        for (const id of (app.views.grid as GridView).visibleRecordIds()) {
-          if (m.isBlank(id)) continue;
-          const v = m.scanValue(id);
-          if (v !== undefined) yield v;
-        }
-        return;
-      }
-      if (app.query.text) {
-        for (const id of app.matches) {
-          if (m.isBlank(id)) continue;
-          const v = m.scanValue(id);
-          if (v !== undefined) yield v;
-        }
-        return;
-      }
-      for (let id = 0; id < m.count; id++) {
-        if (m.isBlank(id)) continue;
-        const v = m.scanValue(id);
-        if (v !== undefined) yield v;
-      }
-    })(this);
-
-    const { schema, sampled } = inferSchema(recordsIter);
+    let schema: SchemaNode | undefined;
     const stem = this.doc.fileName.replace(/\.(gz|br|zst)$/i, '').replace(/\.[^.]+$/, '');
     const typeName = stem.replace(/[^A-Za-z0-9]+/g, ' ').trim().split(/\s+/).map((w) => (w ? w[0].toUpperCase() + w.slice(1) : '')).join('') || 'RecordItem';
     const safeRoot = /^[0-9]/.test(typeName) ? `T${typeName}` : typeName;
 
     type TabKind = 'ts' | 'jsonschema' | 'pydantic' | 'zod' | 'go' | 'rust' | 'duckdb' | 'polars';
     let curTab: TabKind = 'ts';
-    const renderCode = (kind: TabKind): { code: string; format: ExportAssetFormat; suffix: string } => {
+    const renderCode = (kind: TabKind): { code: string; format: ExportAssetFormat; suffix: string } | undefined => {
+      if (!schema) return undefined;
       switch (kind) {
         case 'ts':
           return { code: emitTypeScript(schema, safeRoot), format: 'ts', suffix: '.d.ts' };
@@ -1967,7 +1909,7 @@ ${closeX()}      </div>
     panel.innerHTML = `
       <div class="ep-head">
         <span class="ep-title">${icon('schema', 14)} ${esc(t('Schema & Types'))}</span>
-        <span class="dim">${esc(t('Inferred from {0} records', sampled.toLocaleString()))}</span>
+        <span class="dim sp-meta"></span>
         <div class="spring"></div>
         <div class="seg" role="tablist">
           <button role="tab" class="seg-btn sub on" data-stab="ts">TypeScript</button>
@@ -1994,9 +1936,19 @@ ${closeX()}      </div>
         b.classList.toggle('on', on);
         b.setAttribute('aria-selected', String(on));
       });
-      codeEl.textContent = renderCode(curTab).code;
+      const out = renderCode(curTab);
+      if (out) codeEl.textContent = out.code;
     };
     paint();
+    this.panels.run(
+      codeEl,
+      () => new SchemaJob(this.visibleRows()),
+      (job) => {
+        schema = job.schema;
+        (panel.querySelector('.sp-meta') as HTMLElement).textContent = t('Inferred from {0} records', job.records.toLocaleString());
+        paint();
+      },
+    );
 
     panel.onclick = (e: MouseEvent) => {
       const btn = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
@@ -2005,9 +1957,12 @@ ${closeX()}      </div>
         curTab = btn.dataset.stab as TabKind;
         paint();
       } else if (btn.classList.contains('sp-copy')) {
-        this.post({ type: 'copy', text: renderCode(curTab).code });
+        const out = renderCode(curTab);
+        if (out) this.post({ type: 'copy', text: out.code });
       } else if (btn.classList.contains('sp-save')) {
-        const { code, format } = renderCode(curTab);
+        const out = renderCode(curTab);
+        if (!out) return;
+        const { code, format } = out;
         const suffix = curTab === 'jsonschema' ? `${stem}.schema` : curTab === 'zod' ? `${stem}.zod` : `${stem}.types`;
         this.post({ type: 'export', format, data: code, name: suffix });
       } else if (btn.classList.contains('sp-close')) {
@@ -2155,7 +2110,7 @@ ${closeX()}      </div>
           this.promoteNestedColumn(ctx.path);
           break;
         case 'trace':
-          if (v !== undefined) this.openTraceWaterfall(ctx.path, v);
+          if (v !== undefined) this.panels.openTrace(ctx.path, v);
           break;
         case 'filter-eq':
         case 'filter-neq':
@@ -2190,43 +2145,16 @@ ${closeX()}      </div>
 
   // ---------- pivot, quality, dataset diff, trace waterfall & go-to ----------
 
-  private visibleRecordPairsIter(): Iterable<{ line: number; value: JVal }> {
+  /** The records on screen (after the search and the filters), for the analysis panels. */
+  visibleRows(): Rows {
     const m = this.model;
-    const app = this;
-    return {
-      *[Symbol.iterator]() {
-        if (!m.isJsonl) {
-          const root = m.value(0);
-          if (root === undefined) return;
-          if (isArr(root)) {
-            for (let i = 0; i < root.length; i++) yield { line: i, value: root[i] };
-          } else yield { line: 0, value: root };
-          return;
-        }
-        if (app.state.view === 'grid') {
-          for (const id of (app.views.grid as GridView).visibleRecordIds()) {
-            if (m.isBlank(id)) continue;
-            const v = m.scanValue(id);
-            if (v !== undefined) yield { line: id, value: v };
-          }
-          return;
-        }
-        const hasG = app.hasGlobalRowFilter();
-        if (app.query.text) {
-          for (const id of app.matches) {
-            if (m.isBlank(id) || (hasG && !app.passesGlobalRowFilter(id))) continue;
-            const v = m.scanValue(id);
-            if (v !== undefined) yield { line: id, value: v };
-          }
-          return;
-        }
-        for (let id = 0; id < m.count; id++) {
-          if (m.isBlank(id) || (hasG && !app.passesGlobalRowFilter(id))) continue;
-          const v = m.scanValue(id);
-          if (v !== undefined) yield { line: id, value: v };
-        }
-      },
-    };
+    if (!m.isJsonl) {
+      const root = m.value(0);
+      return new ListRows(root === undefined ? [] : isArr(root) ? root : [root]);
+    }
+    if (this.state.view === 'grid') return new ModelRows(m, { ids: (this.views.grid as GridView).visibleRecordIds() });
+    const pass = this.hasGlobalRowFilter() ? (r: number) => this.passesGlobalRowFilter(r) : undefined;
+    return new ModelRows(m, { ids: this.query.text ? this.matches : undefined, pass });
   }
 
   private openChartsModal(): void {
@@ -2252,9 +2180,9 @@ ${closeX()}      </div>
     const explore = t('Explore');
     const schema = t('Schema');
     const change = t('Change & compare');
-    add(rows, { id: 'pivot', group: explore, icon: 'pivot', label: t('Pivot & Group By'), text: t('Group by a field and aggregate a number'), run: () => this.openPivotPanel() });
+    add(rows, { id: 'pivot', group: explore, icon: 'pivot', label: t('Pivot & Group By'), text: t('Group by a field and aggregate a number'), run: () => this.panels.openPivot() });
     add(rows, { id: 'charts', group: explore, icon: 'charts', label: t('Charts explorer'), text: t('Time series, bars and scatter plots'), run: () => this.openChartsModal() });
-    add(m.isJsonl && m.count > 0, { id: 'quality', group: explore, icon: 'shield', label: t('Data quality & duplicates'), text: t('Duplicates, mixed types and missing fields'), run: () => this.openQualityPanel() });
+    add(m.isJsonl && m.count > 0, { id: 'quality', group: explore, icon: 'shield', label: t('Data quality & duplicates'), text: t('Duplicates, mixed types and missing fields'), run: () => this.panels.openQuality() });
     add(m.isJsonl && !this.isProjected && m.valid > 1, { id: 'sample', group: explore, icon: 'dice', label: t('Random sample'), text: t('Look at a few random lines of the current rows'), run: () => this.showRandomSample() });
     add(m.valid > 0, { id: 'validate', group: schema, icon: 'check-doc', label: t('Validate JSON Schema'), text: t('Find the records that break a schema'), run: () => this.openValidateModal() });
     add(m.valid > 0, { id: 'schema', group: schema, icon: 'schema', label: t('Generate types / schema'), text: 'TypeScript · Pydantic · Zod · Go · Rust · DuckDB', run: () => this.openSchemaGenerator() });
@@ -2384,7 +2312,8 @@ ${closeX()}      </div>
       if (s.view === 'grid') this.activeView.render();
     }
     const ids: number[] = [];
-    for (const r of this.visibleRecordPairsIter()) ids.push(r.line);
+    const rows = this.visibleRows();
+    while (rows.next()) ids.push(rows.line);
     // Small files: a quarter of the rows, so a sample never is the whole file.
     const pick = sampleIds(ids, Math.min(SAMPLE_SIZE, Math.max(5, Math.ceil(ids.length / 4))));
     if (!pick.length) return;
@@ -2454,484 +2383,17 @@ ${closeX()}      </div>
     this.stateChanged();
   }
 
-  private visibleValuesIter(): Iterable<JVal> {
-    const m = this.model;
-    const app = this;
-    return {
-      *[Symbol.iterator]() {
-        if (!m.isJsonl) {
-          const root = m.value(0);
-          if (root === undefined) return;
-          if (isArr(root)) {
-            for (const it of root) yield it;
-          } else yield root;
-          return;
-        }
-        if (app.state.view === 'grid') {
-          for (const id of (app.views.grid as GridView).visibleRecordIds()) {
-            if (m.isBlank(id)) continue;
-            const v = m.scanValue(id);
-            if (v !== undefined) yield v;
-          }
-          return;
-        }
-        const hasG = app.hasGlobalRowFilter();
-        if (app.query.text) {
-          for (const id of app.matches) {
-            if (m.isBlank(id) || (hasG && !app.passesGlobalRowFilter(id))) continue;
-            const v = m.scanValue(id);
-            if (v !== undefined) yield v;
-          }
-          return;
-        }
-        for (let id = 0; id < m.count; id++) {
-          if (m.isBlank(id) || (hasG && !app.passesGlobalRowFilter(id))) continue;
-          const v = m.scanValue(id);
-          if (v !== undefined) yield v;
-        }
-      },
-    };
-  }
-
-  private openPivotPanel(group?: string): void {
-    const panel = this.root.querySelector('.pivotpanel') as HTMLElement;
-    const paths = discoverFieldPaths(this.visibleValuesIter());
-    if (!paths.length) return;
-    this.activateModal('pivot');
-    const fields = profileFields(this.visibleValuesIter()).filter((f) => paths.some((p) => p.label === f.label));
-    const sampleSize = Math.max(1, ...fields.map((f) => f.count));
-    if (group && !paths.some((p) => p.label === group)) paths.push({ path: parsePath(group) ?? [group], label: group, isNumeric: false, count: 0 });
-    let groupStr = group ?? suggestGroup(fields, sampleSize)?.label ?? paths[0].label;
-    let colStr = '';
-    let metricStr =
-      suggestMetric(fields.filter((f) => f.label !== groupStr), sampleSize)?.label ?? paths.find((p) => p.isNumeric && p.label !== groupStr)?.label ?? '';
-    let sortBy: 'count' | 'sum' | 'avg' | 'group' = 'count';
-    let lastRes = computePivot(this.visibleValuesIter(), parsePath(groupStr) ?? [groupStr], metricStr ? (parsePath(metricStr) ?? null) : null, sortBy);
-    let lastXtab: CrossTabResult | null = null;
-
-    const groupOpts = paths.map((p) => `<option value="${esc(p.label)}">${esc(p.label)}</option>`).join('');
-    const colOpts = `<option value="">${esc(t('(None — 1D)'))}</option>` + groupOpts;
-    const numOpts = `<option value="">${esc(t('(Count only)'))}</option>` + paths.filter((p) => p.isNumeric).map((p) => `<option value="${esc(p.label)}"${p.label === metricStr ? ' selected' : ''}>${esc(p.label)}</option>`).join('');
-
-    panel.innerHTML = `
-      <div class="ep-head">
-        <span class="ep-title">${icon('pivot', 14)} ${esc(t('Pivot & Group By'))}</span>
-        <span class="dim piv-meta"></span>
-${closeX()}      </div>
-      <div class="batch-bar piv-controls">
-        <label class="piv-ctl"><span>${esc(t('Group by'))}</span><select data-piv-group>${groupOpts}</select></label>
-        <label class="piv-ctl"><span>${esc(t('Columns (2D)'))}</span><select data-piv-col>${colOpts}</select></label>
-        <label class="piv-ctl"><span>${esc(t('Metric field'))}</span><select data-piv-metric>${numOpts}</select></label>
-        <div class="seg" role="group">
-          <button class="seg-btn sub on" data-psort="count">${esc(t('Count'))} ↓</button>
-          <button class="seg-btn sub" data-psort="sum">${esc(t('Sum'))} ↓</button>
-          <button class="seg-btn sub" data-psort="avg">${esc(t('Avg'))} ↓</button>
-          <button class="seg-btn sub" data-psort="group">${esc(t('Group'))} ↑</button>
-        </div>
-      </div>
-      <div class="cmp-scroll piv-host"></div>
-      <div class="ep-actions">
-        <button class="btn primary piv-copy-md">${icon('copy', 12)}${esc(t('Copy as Markdown'))}</button>
-        <button class="btn piv-copy-tsv">${esc(t('Copy as TSV'))}</button>
-        <button class="btn piv-close">${esc(t('Close'))} <kbd>Esc</kbd></button>
-      </div>`;
-    panel.hidden = false;
-
-    const host = panel.querySelector('.piv-host') as HTMLElement;
-    const meta = panel.querySelector('.piv-meta') as HTMLElement;
-    const gSel = panel.querySelector('[data-piv-group]') as HTMLSelectElement;
-    const cSel = panel.querySelector('[data-piv-col]') as HTMLSelectElement;
-    const mSel = panel.querySelector('[data-piv-metric]') as HTMLSelectElement;
-
-    gSel.value = groupStr;
-
-    const recompute = () => {
-      const gp = parsePath(groupStr) ?? [groupStr];
-      const mp = metricStr ? (parsePath(metricStr) ?? [metricStr]) : null;
-      if (colStr && colStr !== groupStr) {
-        const cp = parsePath(colStr) ?? [colStr];
-        lastXtab = computeCrossTab(this.visibleValuesIter(), gp, cp, mp);
-        meta.textContent = `${lastXtab.rowLabels.length} × ${lastXtab.colLabels.length} · ${t('{0} records', lastXtab.totalRecords.toLocaleString())}`;
-        host.innerHTML = renderCrossTabHtml(lastXtab);
-        return;
-      }
-      lastXtab = null;
-      lastRes = computePivot(this.visibleValuesIter(), gp, mp, sortBy);
-      meta.textContent = t('{0} groups · {1} records', lastRes.groups.length.toLocaleString(), lastRes.totalRecords.toLocaleString());
-      panel.querySelectorAll<HTMLButtonElement>('[data-psort]').forEach((b) => b.classList.toggle('on', b.dataset.psort === sortBy));
-      host.innerHTML = renderPivotTableHtml(lastRes);
-    };
-    recompute();
-
-    gSel.onchange = () => {
-      groupStr = gSel.value;
-      recompute();
-    };
-    cSel.onchange = () => {
-      colStr = cSel.value;
-      recompute();
-    };
-    mSel.onchange = () => {
-      metricStr = mSel.value;
-      recompute();
-    };
-    panel.onclick = (e) => {
-      const target = e.target as HTMLElement;
-      const xcell = target.closest('.piv-cell') as HTMLElement | null;
-      if (xcell && lastXtab) {
-        const ri = Number(xcell.dataset.xrow);
-        const ci = Number(xcell.dataset.xcol);
-        const rf = lastXtab.rowFilters[ri];
-        const cf = lastXtab.colFilters[ci];
-        if (rf && cf) {
-          this.closePivotPanel(false);
-          this.applyQueryFromUI(`(${rf}) and (${cf})`, true);
-        }
-        return;
-      }
-      const row = target.closest('.piv-row') as HTMLElement | null;
-      if (row) {
-        const g = lastRes.groups[Number(row.dataset.pidx)];
-        if (g && g.filterQuery) {
-          this.closePivotPanel(false);
-          this.applyQueryFromUI(g.filterQuery, true);
-        }
-        return;
-      }
-      const btn = target.closest('button') as HTMLButtonElement | null;
-      if (!btn) return;
-      if (btn.dataset.psort) {
-        sortBy = btn.dataset.psort as typeof sortBy;
-        recompute();
-      } else if (btn.classList.contains('piv-copy-md') || btn.classList.contains('piv-copy-tsv')) {
-        const isMd = btn.classList.contains('piv-copy-md');
-        const head = lastRes.hasMetric ? [groupStr, 'count', 'share', 'sum', 'avg', 'min', 'p50', 'p95', 'max'] : [groupStr, 'count', 'share'];
-        const body = lastRes.groups.map((g) => {
-          const base = [g.label, String(g.count), (g.share * 100).toFixed(1) + '%'];
-          return lastRes.hasMetric
-            ? [...base, String(g.sum), g.avg.toPrecision(6), String(g.min), String(g.p50), String(g.p95), String(g.max)]
-            : base;
-        });
-        const out = isMd
-          ? [mdRow(head), mdDivider(head.length), ...body.map(mdRow)].join('\n') + '\n'
-          : [tsvRow(head), ...body.map(tsvRow)].join('\n') + '\n';
-        this.post({ type: 'copy', text: out });
-      } else if (btn.classList.contains('piv-close')) {
-        this.closePivotPanel();
-      }
-    };
-    (panel.querySelector('.piv-close') as HTMLElement).focus();
-    this.stateChanged();
-  }
-
-  private closePivotPanel(restoreFocus = true): void {
-    this.deactivateModal('pivot', restoreFocus);
-  }
-
-  private openQualityPanel(explicitKey?: string): void {
-    if (!this.model.isJsonl) return;
-    this.activateModal('quality');
-    const panel = this.root.querySelector('.qualitypanel') as HTMLElement;
-    const rep = analyzeDataQuality(this.model, explicitKey);
-    const keyOpts =
-      `<option value="__auto__"${explicitKey === undefined ? ' selected' : ''}>${esc(t('(Auto)'))}${rep.keyField && explicitKey === undefined ? ` · ${esc(rep.keyField)}` : ''}</option>` +
-      rep.keyCandidates.map((k) => `<option value="${esc(k)}"${explicitKey === k ? ' selected' : ''}>${esc(k)}</option>`).join('');
-
-    const cards = rep.issues.length
-      ? rep.issues
-          .map(
-            (iss, idx) => `<div class="dec-card qual-card" data-qidx="${idx}">
-              <div class="dec-head"><span>${esc(iss.title)}</span><span class="dim mono">${esc(iss.detail)}</span></div>
-              <div class="qual-actions">
-                <button class="btn" data-qfilter="${idx}">${esc(t('Filter {0} lines', iss.recordIds.length.toLocaleString()))}</button>
-                ${
-                  iss.deletableIds?.length && !this.readOnly
-                    ? `<button class="btn" data-qdel="${idx}">${icon('trash', 12)}${esc(t('Delete {0} duplicates', iss.deletableIds.length.toLocaleString()))}</button>`
-                    : ''
-                }
-              </div>
-            </div>`,
-          )
-          .join('')
-      : emptyState({ icon: 'circle-check', title: t('All {0} records look clean.', rep.scannedRecords.toLocaleString()), text: t('No duplicates, mixed types or missing fields.') });
-
-    panel.innerHTML = `
-      <div class="ep-head">
-        <span class="ep-title">${icon('shield', 14)} ${esc(t('Data quality & duplicates'))}</span>
-        <label class="piv-ctl"><span>${esc(t('Primary key'))}</span><select data-qual-key>${keyOpts}</select></label>
-${closeX()}      </div>
-      <div class="val-body dec-list">${cards}</div>
-      <div class="ep-actions">
-        <button class="btn qual-close">${esc(t('Close'))} <kbd>Esc</kbd></button>
-      </div>`;
-    panel.hidden = false;
-
-    const kSel = panel.querySelector('[data-qual-key]') as HTMLSelectElement;
-    kSel.onchange = () => this.openQualityPanel(kSel.value === '__auto__' ? undefined : kSel.value);
-
-    panel.onclick = (e) => {
-      const btn = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
-      if (!btn) return;
-      if (btn.dataset.qfilter !== undefined) {
-        const iss = rep.issues[Number(btn.dataset.qfilter)];
-        if (iss) {
-          this.state.subsetFilter = { label: iss.title, ids: new Set(iss.recordIds) };
-          this.subsetRev++;
-          this.closeQualityPanel(false);
-          this.activeView.render();
-          if (iss.recordIds.length) {
-            this.selectRecord(iss.recordIds[0]);
-            this.activeView.onActiveChanged(true);
-          }
-          this.paintChrome();
-          this.stateChanged();
-        }
-      } else if (btn.dataset.qdel !== undefined) {
-        const iss = rep.issues[Number(btn.dataset.qdel)];
-        if (iss?.deletableIds?.length && !this.readOnly) {
-          this.closeQualityPanel(false);
-          this.post({ type: 'mutateLines', version: this.version, mutation: { op: 'delete', lines: iss.deletableIds } });
-        }
-      } else if (btn.classList.contains('qual-close')) {
-        this.closeQualityPanel();
-      }
-    };
-    (panel.querySelector('.qual-close') as HTMLElement).focus();
-    this.stateChanged();
-  }
-
-  private closeQualityPanel(restoreFocus = true): void {
-    this.deactivateModal('quality', restoreFocus);
-  }
-
-  private openFileDiffPanel(otherName: string, otherText: string): void {
-    this.activateModal('filediff');
-    const panel = this.root.querySelector('.filediffpanel') as HTMLElement;
-    const leftRecords: JVal[] = [];
-    if (this.model.isJsonl) {
-      const lim = Math.min(this.model.count, 50_000);
-      for (let i = 0; i < lim; i++) {
-        const v = this.model.scanValue(i);
-        if (v !== undefined) leftRecords.push(v);
-      }
-    } else {
-      const root = this.model.value(0);
-      if (root !== undefined) {
-        if (isArr(root)) leftRecords.push(...root);
-        else leftRecords.push(root);
-      }
+  /** Shows only these records, until the filter is removed. */
+  showOnly(label: string, ids: number[]): void {
+    this.state.subsetFilter = { label, ids: new Set(ids) };
+    this.subsetRev++;
+    this.activeView.render();
+    if (ids.length) {
+      this.selectRecord(ids[0]);
+      this.activeView.onActiveChanged(true);
     }
-    const rightRecords = parseDatasetRecords(otherText);
-    let keyMode: string | null | undefined = undefined;
-    let tabFilter: 'all' | 'modified' | 'added' | 'removed' = 'all';
-
-    const paintDiff = () => {
-      const res = diffDatasets(leftRecords, rightRecords, keyMode);
-      const shown = tabFilter === 'all' ? res.entries : res.entries.filter((e) => e.kind === tabFilter);
-      const alignOpts =
-        `<option value="__auto__"${keyMode === undefined ? ' selected' : ''}>${esc(t('(Auto)'))}${res.keyField && keyMode === undefined ? ` · ${esc(res.keyField)}` : ''}</option>` +
-        `<option value="__line__"${keyMode === null ? ' selected' : ''}>${esc(t('Line number (#)'))}</option>` +
-        res.keyCandidates.map((k) => `<option value="k:${esc(k)}"${keyMode === k ? ' selected' : ''}>${esc(t('Key: {0}', k))}</option>`).join('');
-
-      const metricsHtml = res.metrics.length
-        ? `<div class="fd-metrics dim">${res.metrics
-            .map((m) => `<span class="badge">${esc(m.field)}: ${m.leftAvg.toPrecision(4)} → ${m.rightAvg.toPrecision(4)} (${m.delta >= 0 ? '+' : ''}${m.delta.toPrecision(3)})</span>`)
-            .join(' ')}</div>`
-        : '';
-
-      const rowsHtml = shown.length
-        ? `<table class="cmp fd-tbl"><thead><tr><th>${esc(t('Status'))}</th><th>${esc(t('Key / #'))}</th><th>${esc(this.doc.fileName)}</th><th>${esc(otherName)}</th></tr></thead><tbody>${shown
-            .slice(0, 500)
-            .map((en) => {
-              const cls = en.kind === 'added' ? 'cmp-added' : en.kind === 'removed' ? 'cmp-removed' : 'cmp-changed';
-              const badgeLbl = en.kind === 'added' ? t('Added') : en.kind === 'removed' ? t('Removed') : t('Modified');
-              const leftCell =
-                en.kind === 'modified' && en.changes?.length
-                  ? en.changes.slice(0, 4).map((c) => `${pathToString(c.path)}: ${c.a === undefined ? '–' : compactJson(c.a).slice(0, 80)}`).join('\n')
-                  : en.left !== undefined
-                    ? compactJson(en.left).slice(0, 200)
-                    : '–';
-              const rightCell =
-                en.kind === 'modified' && en.changes?.length
-                  ? en.changes.slice(0, 4).map((c) => `${pathToString(c.path)}: ${c.b === undefined ? '–' : compactJson(c.b).slice(0, 80)}`).join('\n')
-                  : en.right !== undefined
-                    ? compactJson(en.right).slice(0, 200)
-                    : '–';
-              const evalBtn =
-                en.left !== undefined && en.right !== undefined && detectConversation(en.left) && detectConversation(en.right)
-                  ? ` <button class="btn fd-eval-btn" data-fd-eval="${esc(en.keyLabel)}">${esc(t('Chat Eval'))}</button>`
-                  : '';
-              return `<tr class="${cls}"><td><span class="badge">${esc(badgeLbl)}</span>${evalBtn}</td><td class="mono">${esc(en.keyLabel)}</td><td class="mono">${esc(leftCell)}</td><td class="mono">${esc(rightCell)}</td></tr>`;
-            })
-            .join('')}</tbody></table>`
-        : emptyState({ icon: 'circle-check', title: t('No differences between the two files.') });
-
-      panel.innerHTML = `
-        <div class="ep-head">
-          <span class="ep-title">${icon('diff-files', 14)} ${esc(t('Dataset comparison'))}</span>
-          <span class="dim mono">${esc(this.doc.fileName)} ↔ ${esc(otherName)}</span>
-          <div class="spring"></div>
-          <label class="piv-ctl"><span>${esc(t('Align by'))}</span><select data-fd-align>${alignOpts}</select></label>
-${closeX()}        </div>
-        <div class="batch-bar fd-bar">
-          <div class="seg" role="tablist">
-            <button role="tab" class="seg-btn sub${tabFilter === 'all' ? ' on' : ''}" data-fdtab="all">${esc(t('All'))} (${res.added + res.removed + res.modified})</button>
-            <button role="tab" class="seg-btn sub${tabFilter === 'modified' ? ' on' : ''}" data-fdtab="modified">${esc(t('Modified'))} (${res.modified})</button>
-            <button role="tab" class="seg-btn sub${tabFilter === 'added' ? ' on' : ''}" data-fdtab="added">+${esc(t('Added'))} (${res.added})</button>
-            <button role="tab" class="seg-btn sub${tabFilter === 'removed' ? ' on' : ''}" data-fdtab="removed">-${esc(t('Removed'))} (${res.removed})</button>
-          </div>
-          <span class="dim">${esc(t('Unchanged'))}: ${res.unchanged.toLocaleString()}</span>
-          ${metricsHtml}
-        </div>
-        <div class="cmp-scroll">${rowsHtml}</div>
-        <div class="ep-actions">
-          <button class="btn primary fd-open-diff">${esc(t('Open in the diff editor'))}</button>
-          <button class="btn fd-pick-other">${esc(t('Compare with file…'))}</button>
-          <button class="btn fd-close">${esc(t('Close'))} <kbd>Esc</kbd></button>
-        </div>`;
-
-      const selEl = panel.querySelector('[data-fd-align]') as HTMLSelectElement;
-      selEl.onchange = () => {
-        const v = selEl.value;
-        keyMode = v === '__auto__' ? undefined : v === '__line__' ? null : v.slice(2);
-        paintDiff();
-      };
-    };
-
-    panel.hidden = false;
-    paintDiff();
-
-    const evalVerdicts = new Map<string, 'A' | 'tie' | 'B'>();
-    let activeEvalKey: string | null = null;
-    panel.onclick = (e) => {
-      const btn = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
-      if (!btn) return;
-      if (btn.dataset.fdEval) {
-        const key = btn.dataset.fdEval;
-        const res = diffDatasets(leftRecords, rightRecords, keyMode);
-        const en = res.entries.find((x) => x.keyLabel === key);
-        const lc = en?.left !== undefined ? detectConversation(en.left) : undefined;
-        const rc = en?.right !== undefined ? detectConversation(en.right) : undefined;
-        if (lc && rc) {
-          activeEvalKey = key;
-          const host = panel.querySelector('.cmp-scroll') as HTMLElement;
-          host.innerHTML =
-            `<div class="eval-back-bar"><button class="btn" data-fd-back>← ${esc(t('Back to table'))}</button><span class="mono">${esc(key)}</span><span class="spring"></span><button class="btn" data-eval-export>${icon('copy', 12)}${esc(t('Copy Eval JSONL'))}</button></div>` +
-            renderSideBySideEvalHtml(this.doc.fileName, lc, otherName, rc, evalVerdicts.get(key));
-        }
-      } else if (btn.hasAttribute('data-eval-export')) {
-        const lines = [...evalVerdicts.entries()].map(([k, v]) => JSON.stringify({ key: k, modelA: this.doc.fileName, modelB: otherName, verdict: v }));
-        if (lines.length) this.post({ type: 'copy', text: lines.join('\n') + '\n' });
-      } else if (btn.hasAttribute('data-fd-back')) {
-        activeEvalKey = null;
-        paintDiff();
-      } else if (btn.dataset.evalVerdict && activeEvalKey) {
-        evalVerdicts.set(activeEvalKey, btn.dataset.evalVerdict as 'A' | 'tie' | 'B');
-        panel.querySelectorAll<HTMLButtonElement>('[data-eval-verdict]').forEach((b) => b.classList.toggle('active', b === btn));
-      } else if (btn.dataset.fdtab) {
-        activeEvalKey = null;
-        tabFilter = btn.dataset.fdtab as typeof tabFilter;
-        paintDiff();
-      } else if (btn.classList.contains('fd-open-diff')) {
-        const leftPretty = leftRecords.slice(0, 2000).map((r) => stringifyPretty(r, this.config.indent, 50_000)).join('\n');
-        const rightPretty = rightRecords.slice(0, 2000).map((r) => stringifyPretty(r, this.config.indent, 50_000)).join('\n');
-        this.post({ type: 'diff', left: { title: this.doc.fileName, text: leftPretty + '\n' }, right: { title: otherName, text: rightPretty + '\n' } });
-      } else if (btn.classList.contains('fd-pick-other')) {
-        this.post({ type: 'compareWithFile' });
-      } else if (btn.classList.contains('fd-close')) {
-        this.closeFileDiffPanel();
-      }
-    };
-    (panel.querySelector('.fd-close') as HTMLElement | null)?.focus();
+    this.paintChrome();
     this.stateChanged();
-  }
-
-  private openStreamFileDiffPanel(msg: Extract<HostMessage, { type: 'streamFileDiff' }>): void {
-    this.activateModal('filediff');
-    const panel = this.root.querySelector('.filediffpanel') as HTMLElement;
-    const rowsHtml = msg.entries.length
-      ? `<table class="cmp fd-tbl"><thead><tr><th>${esc(t('Status'))}</th><th>${esc(msg.keyField ?? '#')}</th><th>${esc(this.doc.fileName)}</th><th>${esc(msg.otherName)}</th></tr></thead><tbody>${msg.entries
-          .map(
-            (en) =>
-              `<tr class="cmp-${en.kind === 'added' ? 'add' : en.kind === 'removed' ? 'del' : 'chg'}"><td><span class="badge">${esc(en.kind)}</span></td><td class="mono">${esc(en.keyLabel)}</td><td class="mono">${esc((en.leftText ?? '–').slice(0, 200))}</td><td class="mono">${esc((en.rightText ?? '–').slice(0, 200))}</td></tr>`,
-          )
-          .join('')}</tbody></table>`
-      : emptyState({ icon: 'circle-check', title: t('No differences between the two files.') });
-    panel.innerHTML = `
-      <div class="ep-head">
-        <span class="ep-title">${icon('diff-files', 14)} ${esc(t('Dataset comparison'))} <span class="badge">${esc(t('Streaming'))}</span></span>
-        <span class="dim mono">${esc(this.doc.fileName)} ↔ ${esc(msg.otherName)}</span>
-${closeX()}      </div>
-      <div class="batch-bar fd-bar">
-        <span>+${esc(t('Added'))}: <strong>${msg.added.toLocaleString()}</strong></span>
-        <span>-${esc(t('Removed'))}: <strong>${msg.removed.toLocaleString()}</strong></span>
-        <span>~${esc(t('Modified'))}: <strong>${msg.modified.toLocaleString()}</strong></span>
-        <span class="dim">${esc(t('Unchanged'))}: ${msg.unchanged.toLocaleString()}</span>
-      </div>
-      <div class="cmp-scroll">${rowsHtml}</div>
-      <div class="ep-actions">
-        <button class="btn fd-pick-other">${esc(t('Compare with file…'))}</button>
-        <button class="btn fd-close">${esc(t('Close'))} <kbd>Esc</kbd></button>
-      </div>`;
-    panel.hidden = false;
-    panel.onclick = (e) => {
-      const btn = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
-      if (!btn) return;
-      if (btn.classList.contains('fd-pick-other')) this.post({ type: 'compareWithFile' });
-      else if (btn.classList.contains('fd-close')) this.closeFileDiffPanel();
-    };
-    (panel.querySelector('.fd-close') as HTMLElement | null)?.focus();
-    this.stateChanged();
-  }
-
-  private closeFileDiffPanel(restoreFocus = true): void {
-    this.deactivateModal('filediff', restoreFocus);
-  }
-
-  private openTraceWaterfall(path: (string | number)[], val: JVal): void {
-    if (!this.model.isJsonl) return;
-    this.activateModal('trace');
-    const panel = this.root.querySelector('.tracepanel') as HTMLElement;
-    const wf = buildTraceWaterfall(this.model, path, val);
-    const spanInfo = t('{0} spans · {1}', wf.spans.length.toLocaleString(), formatDelta(wf.totalDurationMs).replace(/^\+/, ''));
-    panel.innerHTML = `
-      <div class="ep-head">
-        <span class="ep-title">${icon('waterfall', 14)} ${esc(t('Trace waterfall'))}</span>
-        <span class="mono">${esc(pathToJq(path))} = ${esc(wf.traceValue)}</span>
-        <span class="dim">${esc(spanInfo)}</span>
-${closeX()}      </div>
-      <div class="cmp-scroll">${renderWaterfallHtml(wf)}</div>
-      <div class="ep-actions">
-        <button class="btn primary wf-filter">${icon('filter', 12)}${esc(t('Filter to trace'))}</button>
-        <button class="btn wf-close">${esc(t('Close'))} <kbd>Esc</kbd></button>
-      </div>`;
-    panel.hidden = false;
-
-    panel.onclick = (e) => {
-      const target = e.target as HTMLElement;
-      const row = target.closest('[data-wf-rec]') as HTMLElement | null;
-      if (row) {
-        const recId = Number(row.dataset.wfRec);
-        this.closeTracePanel(false);
-        this.selectRecord(recId);
-        this.activeView.onActiveChanged(true);
-        return;
-      }
-      const btn = target.closest('button') as HTMLButtonElement | null;
-      if (!btn) return;
-      if (btn.classList.contains('wf-filter')) {
-        this.closeTracePanel(false);
-        this.applyQueryFromUI(wf.jqFilter, true);
-      } else if (btn.classList.contains('wf-close')) {
-        this.closeTracePanel();
-      }
-    };
-    (panel.querySelector('.wf-close') as HTMLElement).focus();
-    this.stateChanged();
-  }
-
-  private closeTracePanel(restoreFocus = true): void {
-    this.deactivateModal('trace', restoreFocus);
   }
 
   private openGotoBox(): void {
@@ -2959,48 +2421,20 @@ ${closeX()}      </div>
       const ln = parseInt(s.replace(/^[:#]/, ''), 10);
       target = Math.min(m.count - 1, Math.max(0, ln - 1));
     } else {
-      // Timestamp or HH:MM(:SS) lookup
-      const fullTs = parseTimestampMs(s);
-      if (fullTs) {
-        let best = 0;
-        let bestDiff = Infinity;
-        const lim = Math.min(m.count, 500_000);
-        for (let i = 0; i < lim; i++) {
-          const ms = extractRecordEpochMs(m.scanValue(i));
-          if (ms === undefined) continue;
-          const diff = Math.abs(ms - fullTs.epochMs);
-          if (diff < bestDiff) {
-            bestDiff = diff;
-            best = i;
-          }
-          if (ms >= fullTs.epochMs) {
-            best = i;
-            break;
-          }
-        }
-        target = best;
-      } else if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(s)) {
-        const padNeedle = s.length === 4 || s.length === 7 ? '0' + s : s;
-        const lim = Math.min(m.count, 500_000);
-        for (let i = 0; i < lim; i++) {
-          const line = m.head(i, 300);
-          if (line.includes(padNeedle) || line.includes(s)) {
-            target = i;
-            break;
-          }
-          const ms = extractRecordEpochMs(m.scanValue(i));
-          if (ms !== undefined) {
-            const d = new Date(ms);
-            const hhmmss = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-            const utcStr = d.toISOString().slice(11, 19);
-            if (hhmmss >= padNeedle || utcStr >= padNeedle) {
-              target = i;
-              break;
-            }
-          }
-        }
+      // A time stamp, or a time of day (HH:MM or HH:MM:SS).
+      const search = TimeSearch.of(m, s);
+      this.stopGoto?.();
+      if (search) {
+        this.stopGoto = runJob(search, { wanted: () => this.model === m, done: () => this.goToRecord(search.target) });
       }
+      return;
     }
+    this.goToRecord(target);
+  }
+
+  private stopGoto: (() => void) | undefined;
+
+  private goToRecord(target: number | undefined): void {
     if (target !== undefined) {
       this.selectRecord(target);
       this.activeView.onActiveChanged(true);
@@ -3085,40 +2519,59 @@ ${closeX()}      </div>
     if (menu) menu.hidden = true;
     this.acIndex = -1;
     this.onPopoverClosed('ac-menu');
-    clearTimeout(this.searchTimer);
+    this.cancelTyped?.();
     this.setQuery(nextVal);
     input.focus();
   }
 
   // ---------- timeline ----------
 
+  private stopTimeline: (() => void) | undefined;
+
+  /** The times of all records. A large file whose times are not in a column is read in the background: undefined until then. */
   private ensureTimelineData(): TimelineData | undefined {
     const m = this.model;
-    if (this.timelineModelRef === m && this.timelineModelRev === m.revision && this.timelineData) return this.timelineData;
-    const col = detectTimeColumn(m);
-    if (!col) {
-      this.timelineData = undefined;
-      return undefined;
-    }
+    if (this.timelineModelRef === m && this.timelineModelRev === m.revision && (this.timelineData || this.stopTimeline)) return this.timelineData;
+    this.stopTimeline?.();
+    this.stopTimeline = undefined;
+    this.timelineData = undefined;
     this.timelineModelRef = m;
     this.timelineModelRev = m.revision;
-    this.timelineData = buildTimeline(m, col);
+    const col = detectTimeColumn(m);
+    if (!col) return undefined;
+    let later = false;
+    this.stopTimeline = runJob(new TimelineJob(m, col), {
+      wanted: () => this.model === m && this.timelineModelRev === m.revision,
+      done: (job) => {
+        this.stopTimeline = undefined;
+        this.timelineData = job.result();
+        if (!later) return;
+        this.timelineRev++;
+        this.paintTimeline();
+        if (this.state.timelineRange) this.activeView.render();
+        this.paintChrome();
+        this.stateChanged();
+      },
+    });
+    later = true;
     return this.timelineData;
+  }
+
+  /** The time stamps changed: they are read again when needed. */
+  private dropTimeline(): void {
+    this.stopTimeline?.();
+    this.stopTimeline = undefined;
+    this.timelineData = undefined;
+    this.timelineModelRef = undefined;
   }
 
   private paintTimeline(): void {
     if (!this.timelineEl) return;
-    if (!this.state.timelineOpen && !this.state.timelineRange) {
-      this.timelineEl.hidden = true;
-      return;
-    }
-    const td = this.ensureTimelineData();
-    if (!td) {
-      this.timelineEl.hidden = true;
-      return;
-    }
-    this.timelineEl.hidden = false;
-    this.timelineEl.innerHTML = renderTimelineHtml(td, this.state.timelineRange);
+    const open = this.state.timelineOpen || !!this.state.timelineRange;
+    const td = open ? this.ensureTimelineData() : undefined;
+    this.timelineEl.hidden = !td && !(open && this.stopTimeline);
+    if (td) this.timelineEl.innerHTML = renderTimelineHtml(td, this.state.timelineRange);
+    else if (!this.timelineEl.hidden) this.timelineEl.innerHTML = `<span class="tl-label dim">${esc(t('Reading the time of every line…'))}</span>`;
   }
 
   // ---------- follow ----------
@@ -3152,7 +2605,7 @@ ${closeX()}      </div>
     }
     const before = m.count;
     m.append(data);
-    this.timelineData = undefined;
+    this.dropTimeline();
     this.startSearch(() => this.repaint());
     this.startBackground();
     if (this.state.follow && this.model.count > before) this.jumpToEnd();
@@ -3626,11 +3079,16 @@ ${closeX()}      </div>
       count: () => this.model.count,
       isBlank: (i) => this.model.isBlank(i),
       value: (i) => this.model.scanValue(i),
+      columns: () => {
+        const store = this.model.columnStore;
+        return store && !this.isProjected ? { store, records: this.model.valid } : undefined;
+      },
+      complete: () => this.model.complete,
       revision: () => `${this.version}|${this.model.count}|${this.model.complete}|${this.isProjected ? this.state.query : ''}`,
       canFilter: () => !this.isProjected,
       query: () => this.state.query,
       applyQuery: (q) => this.applyFacetQuery(q),
-      groupBy: (label) => this.openPivotPanel(label),
+      groupBy: (label) => this.panels.openPivot(label),
       copy: (text) => this.post({ type: 'copy', text }),
       addColumn: (path) => this.promoteNestedColumn(path, true),
       close: () => this.toggleFields(false),
@@ -3810,7 +3268,12 @@ ${closeX()}      </div>
     this.settings = new SettingsPanel(this);
     this.root.appendChild(this.settings.el);
     this.chartsModal = new ChartsModal({
-      records: () => this.visibleRecordPairsIter(),
+      rows: () => this.visibleRows(),
+      sample: () => {
+        const values = this.panels.sample();
+        return { values, paths: this.panels.fieldPaths(values) };
+      },
+      run: (host, make, done) => this.panels.run(host, make, done),
       fileName: this.doc.fileName,
       jumpToLine: (line) => {
         this.selectRecord(line);
@@ -3821,9 +3284,9 @@ ${closeX()}      </div>
     });
     this.root.appendChild(this.chartsModal.el);
     this.validateModal = new SchemaValidateModal({
-      records: () => this.visibleRecordPairsIter(),
+      rows: () => this.visibleRows(),
+      run: (host, make, done) => this.panels.run(host, make, done),
       pickSchemaFile: () => this.post({ type: 'pickSchema' }),
-      inferSchema: () => emitJsonSchema(inferSchema(this.visibleValuesIter()).schema, 'Record'),
       filterLines: (label, lines) => {
         this.state.subsetFilter = { label, ids: new Set(lines) };
         this.subsetRev++;
@@ -3864,9 +3327,17 @@ ${closeX()}      </div>
     else if (this.model.jsonc) this.showBanner(t('Parsed as JSON with Comments (comments or trailing commas found).'));
   }
 
+  private setTimelineRange(range: [number, number] | null): void {
+    this.state.timelineRange = range;
+    this.paintTimeline();
+    this.activeView.render();
+    this.paintChrome();
+    this.stateChanged();
+  }
+
   private setupTimelineEvents(): void {
     const el = this.timelineEl;
-    const applyBrush = (b1: number, b2: number) => {
+    const select = (b1: number, b2: number) => {
       const td = this.timelineData;
       if (!td) return;
       const lo = Math.max(0, Math.min(b1, b2));
@@ -3874,46 +3345,60 @@ ${closeX()}      </div>
       const span = Math.max(1, td.maxMs - td.minMs);
       const startMs = td.minMs + (lo / td.buckets) * span;
       const endMs = hi === td.buckets - 1 ? td.maxMs : td.minMs + ((hi + 1) / td.buckets) * span;
-      this.state.timelineRange = [startMs, endMs];
-      this.paintTimeline();
-      this.activeView.render();
-      this.paintChrome();
-      this.stateChanged();
+      this.setTimelineRange([startMs, endMs]);
+    };
+    // While the pointer is down the rows follow it: once per task, and only when another bar is reached.
+    let from = -1;
+    let to = -1;
+    let cancel: (() => void) | undefined;
+    const drag = (b: number) => {
+      if (b === to) return;
+      to = b;
+      cancel?.();
+      const start = from;
+      cancel = defer(() => select(start, b));
     };
     el.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement).closest('.tl-clear')) {
-        this.state.timelineRange = null;
-        this.paintTimeline();
-        this.activeView.render();
-        this.paintChrome();
-        this.stateChanged();
-        return;
-      }
+      if ((e.target as HTMLElement).closest('.tl-clear')) return;
       const slot = (e.target as HTMLElement).closest('[data-b]') as HTMLElement | null;
       if (!slot || e.button !== 0) return;
       e.preventDefault();
       el.setPointerCapture(e.pointerId);
-      const b = Number(slot.dataset.b);
-      this.timelineBrushStart = b;
-      applyBrush(b, b);
+      from = to = Number(slot.dataset.b);
+      select(from, to);
     });
     el.addEventListener('pointermove', (e) => {
-      if (this.timelineBrushStart < 0 || !this.timelineData) return;
-      const track = el.querySelector('.tl-track') as HTMLElement | null;
-      if (!track) return;
+      const track = el.querySelector('.tl-track');
+      if (from < 0 || !this.timelineData || !track) return;
       const r = track.getBoundingClientRect();
-      const pct = Math.max(0, Math.min(0.9999, (e.clientX - r.left) / Math.max(1, r.width)));
-      const b = Math.floor(pct * this.timelineData.buckets);
-      applyBrush(this.timelineBrushStart, b);
+      const share = Math.max(0, Math.min(0.9999, (e.clientX - r.left) / Math.max(1, r.width)));
+      drag(Math.floor(share * this.timelineData.buckets));
     });
-    el.addEventListener('pointerup', () => {
-      this.timelineBrushStart = -1;
+    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(end, () => (from = -1));
+    el.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('.tl-clear')) this.setTimelineRange(null);
     });
-    el.addEventListener('pointercancel', () => {
-      this.timelineBrushStart = -1;
-    });
-    el.addEventListener('lostpointercapture', () => {
-      this.timelineBrushStart = -1;
+    // The arrow keys move the time window by one bar; with Shift they move its end.
+    el.addEventListener('keydown', (e) => {
+      const td = this.timelineData;
+      if (!td || !(e.target as HTMLElement).closest('.tl-track')) return;
+      const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      const range = this.state.timelineRange;
+      if (e.key === 'Escape' && range) {
+        e.stopPropagation();
+        this.setTimelineRange(null);
+      } else if (dir || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        e.stopPropagation();
+        const last = td.buckets - 1;
+        const [lo, hi] = range ? selectedBuckets(td, range) : dir < 0 ? [last + 1, last + 1] : [-1, -1];
+        const clamp = (b: number) => Math.max(0, Math.min(last, b));
+        if (e.key === 'Home') select(0, e.shiftKey ? hi : 0);
+        else if (e.key === 'End') select(e.shiftKey ? lo : last, last);
+        else if (e.shiftKey && range) select(lo, Math.max(lo, clamp(hi + dir)));
+        else if (clamp(lo + dir) === lo + dir && clamp(hi + dir) === hi + dir) select(lo + dir, hi + dir);
+      } else return;
+      (el.querySelector('.tl-track') as HTMLElement | null)?.focus({ preventScroll: true });
     });
   }
 
@@ -3963,6 +3448,8 @@ ${closeX()}      </div>
         ${icon('search')}
         <input type="search" aria-label="${t('Search')}" placeholder="${t('Search · or path:text, path=value  ({0}F)', mac ? '⌘' : 'Ctrl+')}" spellcheck="false">
         <span class="count dim"></span>
+        <button class="icon-btn search-stop" hidden aria-label="${t('Stop the search')}" title="${t('Stop the search')}">${icon('close', 12)}</button>
+        <span class="sr search-status" role="status"></span>
         <button class="sopt-btn case-btn" aria-label="${t('Match case')}" aria-pressed="false" title="${t('Match case')}">Aa</button>
         <button class="sopt-btn regex-btn" aria-label="${t('Regular expression')}" aria-pressed="false" title="${t('Regular expression')}">.*</button>
         <button class="sopt-btn lit-btn" aria-label="${t('Literal text search (do not parse as jq or JSONPath)')}" aria-pressed="false" title="${t('Literal text search (do not parse as jq or JSONPath)')}">""</button>
@@ -4094,11 +3581,16 @@ ${closeX()}      </div>
     const input = tb.querySelector('.search input') as HTMLInputElement;
     const acMenuEl = this.root.querySelector('.ac-menu') as HTMLElement;
     input.value = this.state.query;
+    (tb.querySelector('.search-stop') as HTMLElement).addEventListener('click', () => {
+      this.cancelSearch?.();
+      input.focus();
+    });
     input.addEventListener('input', () => {
       this.histCursor = -1;
-      clearTimeout(this.searchTimer);
-      this.searchTimer = setTimeout(() => this.setQuery(input.value), 160);
       this.updateAutocomplete(input);
+      // The letter is painted first; letters that come before the search starts share one search.
+      this.cancelTyped?.();
+      this.cancelTyped = defer(() => this.setQuery(input.value));
     });
     input.addEventListener('blur', () => {
       acMenuEl.hidden = true;
@@ -4152,7 +3644,7 @@ ${closeX()}      </div>
         acMenuEl.hidden = true;
         this.acIndex = -1;
         this.onPopoverClosed('ac-menu');
-        clearTimeout(this.searchTimer);
+        this.cancelTyped?.();
         if (input.value !== this.state.query) this.setQuery(input.value);
         else this.activeView.stepMatch(e.shiftKey ? -1 : 1);
         this.recordQueryHistory(input.value);
@@ -4185,7 +3677,7 @@ ${closeX()}      </div>
     });
   }
 
-  private applyQueryFromUI(q: string, filterInFormatted: boolean): void {
+  applyQueryFromUI(q: string, filterInFormatted: boolean): void {
     const input = this.toolbar.querySelector('.search input') as HTMLInputElement | null;
     if (input) input.value = q;
     if (filterInFormatted && this.state.view === 'formatted' && this.model.isJsonl) {
@@ -4195,10 +3687,15 @@ ${closeX()}      </div>
     this.setQuery(q);
   }
 
+  /** Record r is one of the matches. */
+  isMatch(r: number): boolean {
+    return this.matches[lowerBound(this.matches, r)] === r;
+  }
+
   private rerunSearch(): void {
     this.startSearch(() => {
       this.activeView.render();
-      if (this.matches.length && this.model.isJsonl && !this.matchSet.has(this.state.active)) this.activeView.stepMatch(1);
+      if (this.matches.length && this.model.isJsonl && !this.isMatch(this.state.active)) this.activeView.stepMatch(1);
       this.paintChrome();
       this.stateChanged();
     });
@@ -4221,6 +3718,7 @@ ${closeX()}      </div>
    */
   private startSearch(done: () => void): void {
     this.stopSearch?.();
+    this.cancelSearch = undefined;
     const srcModel = this.baseModel ?? this.model;
     const opts = { caseSensitive: this.state.caseSensitive, regex: this.state.regex, literal: this.state.literal, forceJq: this.transformMode };
     this.query = parseQuery(this.state.query, srcModel, this.jqModules, opts);
@@ -4230,7 +3728,7 @@ ${closeX()}      </div>
       if (this.baseModel) {
         this.model = this.baseModel;
         this.baseModel = undefined;
-        this.timelineData = undefined;
+        this.dropTimeline();
         this.clampStateToModel();
       }
     };
@@ -4238,25 +3736,61 @@ ${closeX()}      </div>
     const finish = (out: number[], tree?: { matches: string[]; capped: boolean }) => {
       this.queryNotes = q.error ? [q.error] : q.needs ? [t('jq: reading modules {0}…', q.needs.map((k) => k.replace(/^\w+:/, '')).join(', '))] : [];
       this.matches = out;
-      this.matchSet = new Set(out);
       this.treeMatches = tree ? tree.matches : [];
       this.treeCapped = !!tree?.capped;
       this.treeIndex = -1;
       this.matchesVersion++;
       this.searching = false;
+      this.cancelSearch = undefined;
       done();
     };
 
     const sync = srcModel.bytes <= SYNC_SEARCH_BYTES;
-    const begin = () => {
+    /** `partial`: the records found so far, when the search is stopped. */
+    const begin = (partial?: () => number[]) => {
+      this.cancelSearch = () => {
+        this.stopSearch?.();
+        const pct = this.searchPct;
+        if (!partial) restoreBaseModel();
+        finish(partial ? partial() : []);
+        this.queryNotes = [partial ? t('Search stopped at {0}%: later lines were not searched', pct) : t('The query was stopped')];
+        this.repaint();
+      };
       this.matches = [];
-      this.matchSet = new Set();
       this.treeMatches = [];
       this.treeCapped = false;
       this.treeIndex = -1;
       this.matchesVersion++;
       this.searching = !sync;
       this.searchPct = 0;
+    };
+
+    const progress = (share: number) => {
+      this.searching = true;
+      this.searchPct = Math.floor(share * 100);
+      this.paintCount();
+    };
+
+    /** Shows the results of a query in the place of the document. */
+    const project = (values: JVal[], notes: string[]) => {
+      this.baseModel = srcModel;
+      this.model = DocModel.fromValues(values);
+      this.dropTimeline();
+      this.state.active = 0;
+      this.state.anchor = 0;
+      this.state.selected = values.length ? new Set([0]) : new Set();
+      finish(values.map((_, idx) => idx));
+      this.queryNotes = notes;
+    };
+
+    /** Runs `fn` when every line of a large file has been read: the result is of the whole file, and its columns make it fast. */
+    const whenRead = (fn: () => void) => {
+      if (!srcModel.isJsonl || !srcModel.large || srcModel.complete) {
+        fn();
+        return;
+      }
+      this.searching = true;
+      this.stopSearch = defer(() => whenRead(fn), 15);
     };
 
     if (q.needs) {
@@ -4271,32 +3805,9 @@ ${closeX()}      </div>
     // Lightweight SQL query mode (auto-detected on `SELECT ...` or toggled via SQL button).
     const rawSql = this.state.query.trim();
     if (rawSql && (this.state.sqlMode || (!this.state.regex && !this.state.literal && isSqlQueryText(rawSql)))) {
+      let parsed: SqlQuery | undefined;
       try {
-        const parsed = parseSql(rawSql);
-        const recIter = (function* (): Generator<JVal> {
-          if (!srcModel.isJsonl) {
-            const root = srcModel.value(0);
-            if (root !== undefined) {
-              if (isArr(root)) for (const it of root) yield it;
-              else yield root;
-            }
-            return;
-          }
-          for (let i = 0; i < srcModel.count; i++) {
-            const v = srcModel.scanValue(i);
-            if (v !== undefined) yield v;
-          }
-        })();
-        const res = executeSql(parsed, recIter);
-        this.baseModel = srcModel;
-        this.model = DocModel.fromValues(res.rows);
-        this.timelineData = undefined;
-        this.state.active = 0;
-        this.state.anchor = 0;
-        this.state.selected = res.rows.length ? new Set([0]) : new Set();
-        finish(res.rows.map((_, idx) => idx));
-        this.queryNotes = [`SQL · ${res.rows.length.toLocaleString()} rows`];
-        return;
+        parsed = parseSql(rawSql);
       } catch (e) {
         if (this.state.sqlMode) {
           restoreBaseModel();
@@ -4305,105 +3816,54 @@ ${closeX()}      </div>
           return;
         }
       }
+      if (parsed) {
+          const query = parsed;
+        begin();
+        whenRead(() => {
+          this.stopSearch = runJob(
+            new SqlJob(query, allRows(srcModel)),
+            {
+              wanted: () => (this.baseModel ?? this.model) === srcModel,
+              progress,
+              done: (job) => {
+                const res = job.result();
+                const notes = [`SQL · ${t('{0} rows', res.rows.length.toLocaleString())}`];
+                if (res.capped) notes.push(t('Only the first {0} rows are kept', MAX_SQL_ROWS.toLocaleString()));
+                if (res.estimated) notes.push(t('COUNT(DISTINCT …) is estimated (about ±3%)'));
+                project(res.rows, notes);
+              },
+            },
+            FIRST_SCAN_MS,
+          );
+        });
+        return;
+      }
     }
 
     // F4: jq / JSONPath Transform projection mode!
     if (this.transformMode && q.program) {
       const prog = q.program;
       if (prog.usesInputs || !srcModel.isJsonl) {
-        const outs: JVal[] = [];
-        const notes: string[] = [];
-        try {
-          if (prog.usesInputs) {
-            const recordsOf = function* (): Generator<Out> {
-              if (!srcModel.isJsonl) {
-                const root = srcModel.value(0);
-                if (root !== undefined) yield { v: root, p: null };
-                return;
-              }
-              for (let i = 0; i < srcModel.count; i++) {
-                const v = srcModel.scanValue(i);
-                if (v !== undefined) yield { v, p: { up: null, k: i } };
-              }
-            };
-            const run = (prog.runWith as NonNullable<Program['runWith']>)(null, { [Symbol.iterator]: recordsOf });
-            for (const o of run.outs) {
-              if (outs.length >= MAX_PROJECTED_ROWS) break;
-              outs.push(o.v);
-            }
-            if (run.capped || run.outs.length > MAX_PROJECTED_ROWS) notes.push(t('The query stopped: too many results'));
-          } else {
-            const root = srcModel.value(0);
-            if (root !== undefined) {
-              const run = prog.run(root);
-              for (const o of run.outs) {
-                if (outs.length >= MAX_PROJECTED_ROWS) break;
-                outs.push(o.v);
-              }
-              if (run.capped || run.outs.length > MAX_PROJECTED_ROWS) notes.push(t('The query stopped: too many results'));
-            }
-          }
-        } catch (e) {
-          notes.push(`jq: ${errorMessage(e)}`);
-        }
-        this.baseModel = srcModel;
-        this.model = DocModel.fromValues(outs);
-        this.timelineData = undefined;
-        this.state.active = 0;
-        this.state.anchor = 0;
-        this.state.selected = outs.length ? new Set([0]) : new Set();
-        finish(outs.map((_, idx) => idx));
-        this.queryNotes = notes;
+        const { values, notes } = projectAtOnce(srcModel, prog);
+        project(values, notes);
         return;
       }
 
-      // Sliced projection across JSONL records.
-      const outs: JVal[] = [];
-      let i = 0;
-      let capped = false;
       begin();
-      const stepProj = () => {
-        if ((this.baseModel ?? this.model) !== srcModel) return;
-        const end = sync ? Infinity : performance.now() + SLICE_MS;
-        const n = srcModel.count;
-        while (i < n && !capped) {
-          const rec = srcModel.scanValue(i);
-          if (rec !== undefined) {
-            try {
-              const run = prog.run(rec);
-              for (const o of run.outs) {
-                if (o.v === false || o.v === null) {
-                  // Notice: in Transform mode (unlike Filter mode!), explicit `false` or `null` output from e.g. `.ok` IS a projected value!
-                }
-                outs.push(o.v);
-                if (outs.length >= MAX_PROJECTED_ROWS) {
-                  capped = true;
-                  break;
-                }
-              }
-            } catch {
-              // Skip records where an unguarded expression throws, like jq's `?` idiom across mixed schemas.
-            }
-          }
-          i++;
-          if ((i & 127) === 0 && performance.now() > end) break;
-        }
-        if (i >= n || capped) {
-          this.baseModel = srcModel;
-          this.model = DocModel.fromValues(outs);
-          this.timelineData = undefined;
-          this.state.active = 0;
-          this.state.anchor = 0;
-          this.state.selected = outs.length ? new Set([0]) : new Set();
-          finish(outs.map((_, idx) => idx));
-          if (capped) this.queryNotes = [t('The query stopped: too many results')];
-          return;
-        }
-        this.searchPct = Math.floor((i / n) * 100);
-        this.paintCount();
-        this.stopSearch = defer(stepProj);
-      };
-      stepProj();
+      whenRead(() => {
+        this.stopSearch = runJob(
+          new StepsJob(projectSteps(srcModel, prog)),
+          {
+            wanted: () => (this.baseModel ?? this.model) === srcModel,
+            progress,
+            done: (job) => {
+              const { values, notes } = job.value as Projection;
+              project(values, notes);
+            },
+          },
+          FIRST_SCAN_MS,
+        );
+      });
       return;
     }
 
@@ -4414,7 +3874,9 @@ ${closeX()}      </div>
       return;
     }
     if (q.program?.usesInputs) {
-      this.runOverInputs(m, q.program, finish);
+      const found = matchInputs(m, q.program);
+      finish(found.records, found.tree);
+      this.queryNotes = found.notes;
       return;
     }
     if (!m.isJsonl) {
@@ -4423,35 +3885,10 @@ ${closeX()}      </div>
         finish([]);
         return;
       }
-      if (q.path) {
-        const hit = matchesPathValue(getAt(root, q.path), q.op, q.value ?? '', q.caseSensitive);
-        const key = q.path.reduce<string>((acc, seg) => childKey(acc, seg), '');
-        finish([], { matches: hit ? [key] : [], capped: false });
-        return;
-      }
-      if (q.program) {
-        let result: { matches: string[]; capped: boolean } = { matches: [], capped: false };
-        let notes: string[] = [];
-        try {
-          const run = q.program.run(root);
-          const seen = new Set<string>();
-          const loose: string[] = [];
-          for (const o of run.outs) {
-            if (o.p === undefined) {
-              if (loose.length < 3) loose.push(compactJson(o.v).slice(0, 80));
-              continue;
-            }
-            const key = pathOf(o.p).reduce<string>((k, seg) => childKey(k, seg), '');
-            if (!seen.has(key)) seen.add(key);
-          }
-          result = { matches: [...seen], capped: run.capped };
-          if (run.capped) notes.push(t('The query stopped: too many results'));
-          if (loose.length) notes.push(t('Result: {0}', loose.join(', ')));
-        } catch (e) {
-          notes = [`${q.program.kind === 'jq' ? 'jq' : 'JSONPath'}: ${errorMessage(e)}`];
-        }
-        finish([], result);
-        this.queryNotes = notes;
+      const found = matchPlaces(root, q);
+      if (found) {
+        finish([], found.tree);
+        if (found.notes.length || q.program) this.queryNotes = found.notes;
         return;
       }
       if (q.regex && q.error) {
@@ -4468,23 +3905,19 @@ ${closeX()}      </div>
       walk();
       return;
     }
-    const out: number[] = [];
-    let i = 0;
-    begin();
+    const search = new RecordSearch(m, q);
+    begin(() => search.matches);
     const step = () => {
       if (m !== this.model) return;
-      const end = sync ? Infinity : performance.now() + SLICE_MS;
-      const n = m.count;
-      while (i < n) {
-        if (matchesRecord(m, i, q)) out.push(i);
-        i++;
-        if ((i & 127) === 0 && performance.now() > end) break;
-      }
-      if (i >= n) {
-        finish(out);
+      if (search.waitsForScan()) {
+        this.stopSearch = defer(step, 15);
         return;
       }
-      this.searchPct = Math.floor((i / n) * 100);
+      if (search.step(sync ? Infinity : SLICE_MS)) {
+        finish(search.matches);
+        return;
+      }
+      this.searchPct = Math.floor(search.progress * 100);
       this.paintCount();
       this.stopSearch = defer(step);
     };
@@ -4707,10 +4140,22 @@ ${closeX()}      </div>
     return out;
   }
 
-  /** The match counter beside the search box. */
+  /** The match counter beside the search box, and the progress of the search. */
   paintCount(): void {
     const count = this.toolbar?.querySelector('.count') as HTMLElement | null;
     if (!count) return;
+    const box = count.parentElement as HTMLElement;
+    box.classList.toggle('busy', this.searching);
+    box.style.setProperty('--done', `${this.searching ? this.searchPct : 0}%`);
+    (box.querySelector('.search-stop') as HTMLElement).hidden = !this.searching;
+    this.paintCountText(count);
+    // A screen reader hears the result, not every step on the way.
+    const said = box.querySelector('.search-status') as HTMLElement;
+    const text = this.searching || !this.query.text ? '' : t('{0} matches', (this.model.isJsonl ? this.matches : this.treeMatches).length.toLocaleString());
+    if (said.textContent !== text) said.textContent = text;
+  }
+
+  private paintCountText(count: HTMLElement): void {
     if (this.isProjected) {
       count.textContent = this.searching
         ? t('Transforming… {0}%', this.searchPct)
@@ -4729,7 +4174,7 @@ ${closeX()}      </div>
       } else count.textContent = `${kind}${this.treeIndex >= 0 ? this.treeIndex + 1 : '–'} / ${this.treeMatches.length.toLocaleString()}${this.treeCapped ? '+' : ''}`;
     } else if (this.searching) count.textContent = kind + t('searching {0}%', this.searchPct);
     else {
-      const ri = this.matchSet.has(this.state.active) ? lowerBound(this.matches, this.state.active) : -1;
+      const ri = this.isMatch(this.state.active) ? lowerBound(this.matches, this.state.active) : -1;
       count.textContent = `${kind}${ri >= 0 ? ri + 1 : '–'} / ${this.matches.length.toLocaleString()}`;
     }
   }
@@ -4802,16 +4247,16 @@ ${closeX()}      </div>
   private closeActiveModalFromEscape(): void {
     switch (this.overlays.modal) {
       case 'pivot':
-        this.closePivotPanel();
+        this.panels.closePivot();
         break;
       case 'quality':
-        this.closeQualityPanel();
+        this.panels.closeQuality();
         break;
       case 'filediff':
-        this.closeFileDiffPanel();
+        this.panels.closeFileDiff();
         break;
       case 'trace':
-        this.closeTracePanel();
+        this.panels.closeTrace();
         break;
       case 'inspector':
         this.closeValueInspector();

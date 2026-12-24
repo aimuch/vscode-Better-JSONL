@@ -46,6 +46,13 @@ try {
     JSON.stringify({ 'window.restoreWindows': 'none', 'workbench.startupEditor': 'none', 'security.workspace.trust.enabled': false, 'window.menuStyle': 'custom' }),
   );
 
+  // Above 50 MB: the preview scans it in workers.
+  const bigLines = 400_000;
+  await writeFile(
+    join(fixtures, 'log.big.jsonl'),
+    Array.from({ length: bigLines }, (_, i) => `{"id":${i},"level":"${i % 7 ? 'info' : 'error'}","ms":${(i * 7919) % 5003},"msg":"request ${i} of the large file is done","text":"${'x'.repeat(60)}"}\n`).join(''),
+  );
+
   const crowd = join(work, 'crowd');
   await mkdir(crowd, { recursive: true });
   const crowdCommands = Array.from({ length: 12 }, (_, i) => ({ command: `crowd.c${i}`, title: `Aaa crowd ${i}`, icon: '$(circle-filled)' }));
@@ -184,6 +191,43 @@ try {
     await sleep(400);
     await page.screenshot({ path: join(outDir, 'settings-light.png') });
     shots.push({ file: 'ui/settings-light.png', label: 'Settings panel in VS Code: theme set to Light (VS Code itself stays dark)' });
+  }
+
+  // The real window has the content security policy and the message channel that the harness does not have.
+  execFileSync(cli, ['--user-data-dir', userData, '--extensions-dir', extDir, '--reuse-window', join(fixtures, 'log.big.jsonl')], { stdio: 'ignore' });
+  await page.waitForFunction(() => [...document.querySelectorAll('.tab.active .label-name')].some((x) => x.textContent === 'log.big.jsonl'), null, { timeout: 15000 });
+  await page.click('.editor-group-container.active .editor-actions [aria-label^="JSONL Next: Open Preview to the Side"]');
+  let large;
+  let status = '';
+  for (let t = 0; t < 120 && !status.includes(`${bigLines.toLocaleString('en')} lines`); t++) {
+    await sleep(250);
+    for (const f of page.frames()) {
+      const text = await f.$eval('.status', (e) => e.textContent ?? '').catch(() => '');
+      if (text.includes(bigLines.toLocaleString('en'))) [large, status] = [f, text];
+    }
+  }
+  check('a file above 50 MB opens in the preview with all its lines', status.includes(`${bigLines.toLocaleString('en')} lines`), status);
+  if (!large) await page.screenshot({ path: join(outDir, 'large-file.png') });
+  if (large) {
+    const worker = await large.evaluate(
+      () =>
+        new Promise((done) => {
+          const w = new Worker(URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' })));
+          w.onmessage = () => done('runs');
+          w.onerror = () => done('refused');
+          setTimeout(() => done('no answer'), 5000);
+        }),
+    );
+    check('the webview may start its scan workers', worker === 'runs', worker);
+    await large.fill('.toolbar .search input', 'level=error');
+    const want = Math.ceil(bigLines / 7).toLocaleString('en');
+    const count = await large
+      .waitForFunction((n) => document.querySelector('.toolbar .search')?.textContent?.includes(n), want, { timeout: 10000 })
+      .then(() => true)
+      .catch(() => false);
+    check('a search over the large file finds every record', count, await large.$eval('.toolbar .search', (e) => e.textContent));
+    await page.screenshot({ path: join(outDir, 'large-file.png') });
+    shots.push({ file: 'ui/large-file.png', label: 'A file of 400,000 lines in VS Code, searched' });
   }
 } catch (e) {
   check('run', false, String(e));

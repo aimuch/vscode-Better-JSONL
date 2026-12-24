@@ -1,5 +1,6 @@
 import * as esbuild from 'esbuild';
 import { existsSync } from 'node:fs';
+import { workerSource } from './esbuild-worker.mjs';
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
@@ -37,8 +38,8 @@ const builds = [
     mainFields: ['module', 'main'],
   },
   {
-    entryPoints: ['test/unit/unit.test.ts'],
-    outfile: 'dist-test/unit/unit.test.js',
+    entryPoints: ['test/unit/unit.test.ts', 'test/unit/engine.test.ts', 'test/unit/search.test.ts', 'test/unit/analysis.test.ts'],
+    outdir: 'dist-test/unit',
     platform: 'node',
     format: 'cjs',
     target: 'node18',
@@ -55,6 +56,7 @@ const builds = [
 ];
 
 const common = {
+  plugins: [workerSource(production)],
   bundle: true,
   sourcemap: !production,
   minify: production,
@@ -67,6 +69,6 @@ if (watch) {
     await ctx.watch();
   }
 } else {
-  const list = (production ? builds.filter((b) => !b.outfile.startsWith('dist-test')) : builds).filter((b) => existsSync(b.entryPoints[0]));
+  const list = (production ? builds.filter((b) => !(b.outfile ?? b.outdir).startsWith('dist-test')) : builds).filter((b) => existsSync(b.entryPoints[0]));
   await Promise.all(list.map((b) => esbuild.build({ ...common, ...b })));
 }

@@ -176,6 +176,7 @@ Both commands are in the right-click menu and the Command Palette for JSON and J
 ```bash
 npm install
 npm run build        # dist/extension.js, dist/webview.js, dist/webview.css
+npm run bench        # speed of a large file in Chrome; --check compares it with limits (CI does)
 npm run test:unit    # unit and property tests (node --test)
 npm test             # unit tests, then all E2E tests
 npm run test:e2e     # VS Code host tests + packaged-VSIX UI checks + webview tests in Chrome → test-results/report.html

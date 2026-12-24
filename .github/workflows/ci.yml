@@ -71,6 +71,11 @@ jobs:
       - name: Webview E2E (Chrome)
         run: npm run test:e2e:web
 
+      # Compares each step with the parsing speed of the same computer, not with fixed times.
+      - name: Speed of a large file
+        if: runner.os == 'Linux'
+        run: npm run bench -- --check
+
       - name: Upload VSIX
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4

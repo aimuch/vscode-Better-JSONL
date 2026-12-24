@@ -1,9 +1,11 @@
 // Zero-dependency lightweight SQL query engine for JSON / JSON Lines datasets.
 // Supports: SELECT <cols | aggregates> [FROM ...] [WHERE <expr>] [GROUP BY <cols>] [ORDER BY <col|pos> [ASC|DESC]] [LIMIT <n>]
 import type { JsonPath } from '../shared/protocol';
-import { compareNumbers, getAt, isContainer, isObj, parsePath, plainText, RawNum, type JObj, type JVal } from './json';
+import { compareNumbers, isContainer, isObj, parsePath, plainText, RawNum, type JObj, type JVal } from './json';
 import { compactJson } from './query';
+import { finish, ListRows, RowJob, type FieldReader, type Rows } from './rows';
 import { DistinctCounter } from './sketch';
+import { asNum, type WhereExpr } from './sqlWhere';
 
 export type AggFn = 'COUNT' | 'SUM' | 'AVG' | 'MIN' | 'MAX';
 
@@ -15,13 +17,6 @@ export interface SelectItem {
   distinct?: boolean;
   alias: string;
 }
-
-export type WhereExpr =
-  | { kind: 'and' | 'or'; left: WhereExpr; right: WhereExpr }
-  | { kind: 'not'; expr: WhereExpr }
-  | { kind: 'cmp'; path: JsonPath; op: '=' | '!=' | '>' | '>=' | '<' | '<=' | 'LIKE'; value: JVal }
-  | { kind: 'in'; path: JsonPath; values: JVal[]; negated?: boolean }
-  | { kind: 'null'; path: JsonPath; negated: boolean };
 
 export interface OrderSpec {
   target: string | number; // column alias/path or 1-based positional index
@@ -41,7 +36,16 @@ export interface SqlResult {
   rows: JObj[];
   totalMatched: number;
   columns: string[];
+  /** The query has more rows than are kept. */
+  capped: boolean;
+  /** A COUNT(DISTINCT …) had too many values to count one by one. */
+  estimated: boolean;
 }
+
+/** Rows of a result that are kept: each one becomes a record of the view. */
+export const MAX_SQL_ROWS = 250_000;
+/** COUNT(DISTINCT …) is exact up to this many different values. */
+const EXACT_DISTINCT = 100_000;
 
 export function isSqlQueryText(q: string): boolean {
   return /^\s*SELECT\s+/i.test(q);
@@ -333,88 +337,11 @@ export function parseSql(src: string): SqlQuery {
 
 // ---------- Evaluator ----------
 
-function asNum(v: JVal | undefined): number | null {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (v instanceof RawNum) {
-    const n = Number(v.src);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
-
-function sqlEqual(a: JVal | undefined, b: JVal): boolean {
-  if (a === undefined) return b === null;
-  if (a === null || b === null) return a === b;
-  if ((typeof a === 'number' || a instanceof RawNum) && (typeof b === 'number' || b instanceof RawNum)) {
-    return compareNumbers(a, b) === 0;
-  }
-  if (typeof a === 'string' && typeof b === 'string') return a === b;
-  if (typeof a === 'boolean' && typeof b === 'boolean') return a === b;
-  return plainText(a) === plainText(b);
-}
-
-function sqlLike(val: JVal | undefined, pattern: JVal): boolean {
-  if (val === undefined || val === null) return false;
-  const s = plainText(val);
-  const p = String(pattern ?? '');
-  const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.');
-  return new RegExp(`^${escaped}$`, 'i').test(s);
-}
-
-function evalWhere(expr: WhereExpr, rec: JVal): boolean {
-  switch (expr.kind) {
-    case 'and':
-      return evalWhere(expr.left, rec) && evalWhere(expr.right, rec);
-    case 'or':
-      return evalWhere(expr.left, rec) || evalWhere(expr.right, rec);
-    case 'not':
-      return !evalWhere(expr.expr, rec);
-    case 'null': {
-      const v = getAt(rec, expr.path);
-      const isNull = v === undefined || v === null;
-      return expr.negated ? !isNull : isNull;
-    }
-    case 'in': {
-      const v = getAt(rec, expr.path);
-      const hit = expr.values.some((x) => sqlEqual(v, x));
-      return expr.negated ? !hit : hit;
-    }
-    case 'cmp': {
-      const v = getAt(rec, expr.path);
-      if (expr.op === '=') return sqlEqual(v, expr.value);
-      if (expr.op === '!=') return !sqlEqual(v, expr.value);
-      if (expr.op === 'LIKE') return sqlLike(v, expr.value);
-      if (v === undefined || v === null) return false;
-      const na = asNum(v);
-      const nb = asNum(expr.value);
-      if (na !== null && nb !== null) {
-        const cmp = compareNumbers(v as number | RawNum, expr.value as number | RawNum);
-        return expr.op === '>' ? cmp > 0 : expr.op === '>=' ? cmp >= 0 : expr.op === '<' ? cmp < 0 : cmp <= 0;
-      }
-      const sa = plainText(v);
-      const sb = plainText(expr.value);
-      return expr.op === '>' ? sa > sb : expr.op === '>=' ? sa >= sb : expr.op === '<' ? sa < sb : sa <= sb;
-    }
-  }
-}
-
 function keyOfVal(v: JVal | undefined): string {
   if (v === undefined) return 'u:';
   if (v === null) return 'z:';
   if (isContainer(v)) return 'j:' + compactJson(v);
   return `${typeof v}:${plainText(v)}`;
-}
-
-interface AggBucket {
-  groupVals: JVal[];
-  countAll: number;
-  aggs: {
-    count: number;
-    sum: number;
-    min: number;
-    max: number;
-    distinct?: DistinctCounter;
-  }[];
 }
 
 function compareCells(a: JVal | undefined, b: JVal | undefined): number {
@@ -427,146 +354,198 @@ function compareCells(a: JVal | undefined, b: JVal | undefined): number {
   return plainText(a).localeCompare(plainText(b));
 }
 
-export function executeSql(query: SqlQuery, records: Iterable<JVal>, maxRows = 250_000): SqlResult {
-  const isGrouped = query.groupBy.length > 0 || query.hasAggregate;
-  let totalMatched = 0;
-  let rows: JObj[] = [];
+interface AggState {
+  count: number;
+  sum: number;
+  min: number;
+  max: number;
+  distinct?: DistinctCounter;
+  /** Values that are in `distinct` already. */
+  seen?: Set<JVal>;
+}
 
-  if (!isGrouped) {
-    let seen = 0;
-    for (const rec of records) {
-      if (seen++ >= maxRows) break;
-      if (query.where && !evalWhere(query.where, rec)) continue;
-      totalMatched++;
-      if (query.select.length === 1 && query.select[0].kind === 'star') {
-        rows.push(isObj(rec) ? (rec as JObj) : { value: rec });
-      } else {
-        const out: JObj = {};
-        for (const item of query.select) {
-          if (item.kind === 'star') {
-            if (isObj(rec)) Object.assign(out, rec);
-            else out.value = rec;
-          } else if (item.path) {
-            const v = getAt(rec, item.path);
-            out[item.alias] = v === undefined ? null : v;
-          }
-        }
-        rows.push(out);
-      }
-      if (query.limit !== null && query.orderBy.length === 0 && rows.length >= query.limit) break;
-    }
-  } else {
-    const aggItems = query.select.filter((s) => s.kind === 'agg');
-    const buckets = new Map<string, AggBucket>();
-    let seen = 0;
-    for (const rec of records) {
-      if (seen++ >= maxRows) break;
-      if (query.where && !evalWhere(query.where, rec)) continue;
-      totalMatched++;
-      const gVals = query.groupBy.map((g) => {
-        const v = getAt(rec, g.path);
-        return v === undefined ? null : v;
-      });
-      const gKey = gVals.map(keyOfVal).join('\x00');
-      let b = buckets.get(gKey);
-      if (!b) {
-        b = {
-          groupVals: gVals,
-          countAll: 0,
-          aggs: aggItems.map((it) => ({
-            count: 0,
-            sum: 0,
-            min: Infinity,
-            max: -Infinity,
-            distinct: it.distinct ? new DistinctCounter() : undefined,
-          })),
-        };
-        buckets.set(gKey, b);
-      }
-      b.countAll++;
-      for (let i = 0; i < aggItems.length; i++) {
-        const it = aggItems[i];
-        const st = b.aggs[i];
-        const v = it.path ? getAt(rec, it.path) : rec;
-        if (it.agg === 'COUNT') {
-          if (it.rawPath === '*') {
-            st.count++;
-          } else if (v !== undefined && v !== null) {
-            if (st.distinct) st.distinct.add(keyOfVal(v));
-            else st.count++;
-          }
-        } else {
-          const n = asNum(v);
-          if (n !== null) {
-            st.count++;
-            st.sum += n;
-            if (n < st.min) st.min = n;
-            if (n > st.max) st.max = n;
-          }
-        }
-      }
-    }
+interface AggBucket {
+  groupVals: JVal[];
+  aggs: AggState[];
+}
 
-    if (buckets.size === 0 && query.groupBy.length === 0 && query.hasAggregate) {
-      // SQL standard: aggregate over 0 rows with no GROUP BY returns 1 summary row.
-      buckets.set('', {
-        groupVals: [],
-        countAll: 0,
-        aggs: aggItems.map((it) => ({
-          count: 0,
-          sum: 0,
-          min: Infinity,
-          max: -Infinity,
-          distinct: it.distinct ? new DistinctCounter() : undefined,
-        })),
-      });
-    }
+/** Runs a query over all records, in slices. */
+export class SqlJob extends RowJob {
+  private rowsOut: JObj[] = [];
+  private totalMatched = 0;
+  private capped = false;
+  private readonly grouped: boolean;
+  private readonly star: boolean;
+  private readonly keep: number;
+  private readonly fields: (FieldReader | undefined)[];
+  private readonly aggItems: SelectItem[];
+  private readonly aggFields: (FieldReader | undefined)[];
+  private readonly groupFields: FieldReader[];
+  private readonly buckets = new Map<string, AggBucket>();
+  /** One field to group by: the bucket of a value, without making its key again. */
+  private readonly byValue = new Map<JVal, AggBucket>();
 
-    const groupPathKeys = query.groupBy.map((g) => JSON.stringify(g.path));
-    for (const b of buckets.values()) {
-      const out: JObj = {};
-      let ai = 0;
-      for (const item of query.select) {
-        if (item.kind === 'field') {
-          const pk = item.path ? JSON.stringify(item.path) : '';
-          const gi = groupPathKeys.indexOf(pk);
-          out[item.alias] = gi >= 0 ? b.groupVals[gi] : null;
-        } else if (item.kind === 'agg') {
-          const st = b.aggs[ai++];
-          if (item.agg === 'COUNT') out[item.alias] = st.distinct ? st.distinct.estimate() : st.count;
-          else if (item.agg === 'SUM') out[item.alias] = st.count ? Number(st.sum.toFixed(6)) : 0;
-          else if (item.agg === 'AVG') out[item.alias] = st.count ? Number((st.sum / st.count).toFixed(4)) : null;
-          else if (item.agg === 'MIN') out[item.alias] = st.count ? st.min : null;
-          else if (item.agg === 'MAX') out[item.alias] = st.count ? st.max : null;
-        }
-      }
-      rows.push(out);
-    }
+  constructor(
+    private readonly query: SqlQuery,
+    rows: Rows,
+  ) {
+    super(rows);
+    if (query.where) rows.where(query.where);
+    this.grouped = query.groupBy.length > 0 || query.hasAggregate;
+    this.star = query.select.length === 1 && query.select[0].kind === 'star';
+    this.keep = Math.min(query.limit ?? Infinity, MAX_SQL_ROWS);
+    this.fields = query.select.map((s) => (s.kind === 'field' && s.path ? rows.field(s.path) : undefined));
+    this.aggItems = query.select.filter((s) => s.kind === 'agg');
+    this.aggFields = this.aggItems.map((s) => (s.rawPath === '*' ? undefined : rows.field(s.path ?? [])));
+    this.groupFields = query.groupBy.map((g) => rows.field(g.path));
   }
 
-  const columns =
-    query.select.length === 1 && query.select[0].kind === 'star'
-      ? rows.length
-        ? Object.keys(rows[0])
-        : []
-      : query.select.map((s) => s.alias);
+  protected add(): boolean | void {
+    this.totalMatched++;
+    if (this.grouped) {
+      this.addToGroup();
+      return;
+    }
+    const { query, rowsOut } = this;
+    if (!query.orderBy.length && rowsOut.length >= this.keep) {
+      this.capped = this.keep !== query.limit;
+      return false;
+    }
+    rowsOut.push(this.output());
+    // Only the first rows of the order are shown: the others can go as soon as there are enough.
+    if (query.orderBy.length && rowsOut.length >= this.keep * 2 + 10_000) this.cut();
+  }
 
-  if (query.orderBy.length > 0 && rows.length > 1) {
-    rows.sort((a, b) => {
-      for (const spec of query.orderBy) {
-        const key = typeof spec.target === 'number' ? columns[spec.target - 1] ?? '' : spec.target;
-        const av = a[key];
-        const bv = b[key];
-        const cmp = compareCells(av, bv);
-        if (cmp !== 0) return cmp * spec.dir;
+  private output(): JObj {
+    const rec = this.fields.every((f) => f) ? undefined : this.rows.record();
+    if (this.star) return isObj(rec as JVal) ? (rec as JObj) : { value: rec as JVal };
+    const out: JObj = {};
+    this.query.select.forEach((item, k) => {
+      const read = this.fields[k];
+      if (read) out[item.alias] = read() ?? null;
+      else if (item.kind === 'star') {
+        if (isObj(rec as JVal)) Object.assign(out, rec);
+        else out.value = rec as JVal;
       }
-      return 0;
     });
+    return out;
   }
 
-  if (query.limit !== null && rows.length > query.limit) {
-    rows = rows.slice(0, query.limit);
+  private newBucket(groupVals: JVal[]): AggBucket {
+    return {
+      groupVals,
+      aggs: this.aggItems.map((it) => ({ count: 0, sum: 0, min: Infinity, max: -Infinity, ...(it.distinct ? { distinct: new DistinctCounter(EXACT_DISTINCT), seen: new Set<JVal>() } : {}) })),
+    };
   }
 
-  return { rows, totalMatched, columns };
+  private bucket(): AggBucket {
+    const read = this.groupFields;
+    if (read.length === 1) {
+      const v = read[0]() ?? null;
+      const known = this.byValue.get(v);
+      if (known) return known;
+      const b = this.bucketOf([v]);
+      if (!isContainer(v) && !(v instanceof RawNum)) this.byValue.set(v, b);
+      return b;
+    }
+    return this.bucketOf(read.map((f) => f() ?? null));
+  }
+
+  private bucketOf(vals: JVal[]): AggBucket {
+    const key = vals.map(keyOfVal).join('\x00');
+    let b = this.buckets.get(key);
+    if (!b) this.buckets.set(key, (b = this.newBucket(vals)));
+    return b;
+  }
+
+  private addToGroup(): void {
+    const b = this.bucket();
+    const items = this.aggItems;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const st = b.aggs[i];
+      const read = this.aggFields[i];
+      if (it.agg === 'COUNT') {
+        if (!read) {
+          st.count++;
+          continue;
+        }
+        const v = read();
+        if (v === undefined || v === null) continue;
+        if (!st.distinct || !st.seen) st.count++;
+        else if (!st.seen.has(v)) {
+          if (st.seen.size < 4096) st.seen.add(v);
+          st.distinct.add(keyOfVal(v));
+        }
+      } else {
+        const n = asNum(read ? read() : undefined);
+        if (n === null) continue;
+        st.count++;
+        st.sum += n;
+        if (n < st.min) st.min = n;
+        if (n > st.max) st.max = n;
+      }
+    }
+  }
+
+  private columns(): string[] {
+    if (!this.star) return this.query.select.map((s) => s.alias);
+    return this.rowsOut.length ? Object.keys(this.rowsOut[0]) : [];
+  }
+
+  private cut(): void {
+    const { orderBy } = this.query;
+    const columns = this.columns();
+    const keys = orderBy.map((o) => (typeof o.target === 'number' ? (columns[o.target - 1] ?? '') : o.target));
+    if (this.rowsOut.length > 1) {
+      this.rowsOut.sort((a, b) => {
+        for (let k = 0; k < keys.length; k++) {
+          const cmp = compareCells(a[keys[k]], b[keys[k]]);
+          if (cmp !== 0) return cmp * orderBy[k].dir;
+        }
+        return 0;
+      });
+    }
+    if (this.rowsOut.length > this.keep) {
+      if (this.keep !== this.query.limit) this.capped = true;
+      this.rowsOut.length = this.keep;
+    }
+  }
+
+  result(): SqlResult {
+    const { query } = this;
+    let estimated = false;
+    if (this.grouped) {
+      // SQL standard: aggregate over 0 rows with no GROUP BY returns 1 summary row.
+      if (!this.buckets.size && !query.groupBy.length) this.buckets.set('', this.newBucket([]));
+      const groupPathKeys = query.groupBy.map((g) => JSON.stringify(g.path));
+      this.rowsOut = [];
+      for (const b of this.buckets.values()) {
+        const out: JObj = {};
+        let ai = 0;
+        for (const item of query.select) {
+          if (item.kind === 'field') {
+            const gi = groupPathKeys.indexOf(item.path ? JSON.stringify(item.path) : '');
+            out[item.alias] = gi >= 0 ? b.groupVals[gi] : null;
+          } else if (item.kind === 'agg') {
+            const st = b.aggs[ai++];
+            if (st.distinct && !st.distinct.isExact) estimated = true;
+            if (item.agg === 'COUNT') out[item.alias] = st.distinct ? st.distinct.estimate() : st.count;
+            else if (item.agg === 'SUM') out[item.alias] = st.count ? Number(st.sum.toFixed(6)) : 0;
+            else if (item.agg === 'AVG') out[item.alias] = st.count ? Number((st.sum / st.count).toFixed(4)) : null;
+            else if (item.agg === 'MIN') out[item.alias] = st.count ? st.min : null;
+            else if (item.agg === 'MAX') out[item.alias] = st.count ? st.max : null;
+          }
+        }
+        this.rowsOut.push(out);
+      }
+    }
+    const columns = this.columns();
+    this.cut();
+    return { rows: this.rowsOut, totalMatched: this.totalMatched, columns, capped: this.capped, estimated };
+  }
+}
+
+export function executeSql(query: SqlQuery, records: Iterable<JVal>): SqlResult {
+  return finish(new SqlJob(query, new ListRows(records))).result();
 }

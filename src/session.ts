@@ -121,6 +121,10 @@ const MAX_SYNC_LINES = 2000;
 /** More changes or more new text than this between two updates: the whole text is sent instead. */
 const MAX_EDITS = 500;
 const MAX_EDIT_CHARS = 64 * 1024;
+/** Changes wait this long for the view to finish the ones before. */
+const MAX_UPDATE_WAIT_MS = 1000;
+/** Pieces of a large file that are on their way to the view at a time. */
+const CHUNKS_AHEAD = 4;
 
 const oneOf =
   (...values: unknown[]) =>
@@ -190,6 +194,8 @@ export class ViewerSession implements vscode.Disposable {
   private syncedVersion = -1;
   /** A document update waits for its timer. Line numbers of the text editor are ahead of the view until it is sent. */
   private updatePending = false;
+  /** When the update was sent that the view has not finished yet (0: none). */
+  private updateSentAt = 0;
   /** The cursor moved while an update was waiting: the selection goes out after the update. */
   private selectionLater = false;
   /** Each "init" of a large file has a number; chunks of an older one are dropped. */
@@ -444,6 +450,7 @@ export class ViewerSession implements vscode.Disposable {
     const uri = this.uri;
     if (!uri) return;
     clearTimeout(this.updateTimer);
+    this.updateSentAt = 0;
     this.dirty = false;
     const info = { uri: uri.toString(), fileName: path.posix.basename(uri.path), host: this.host };
     if (this.large) {
@@ -476,8 +483,8 @@ export class ViewerSession implements vscode.Disposable {
   }
 
   /**
-   * Sends a large file as "chunk" messages (UTF-8). Each one waits for the one before, so the
-   * webview is not flooded. Only the bytes up to the size it had at the start are read: the
+   * Sends a large file as "chunk" messages (UTF-8). Only a few are on their way at a time, so the
+   * webview is not flooded and does not wait for the disk either. Only the bytes up to the size it had at the start are read: the
    * rest is new, and follow mode adds it.
    */
   private async stream(uri: vscode.Uri, generation: number): Promise<void> {
@@ -488,12 +495,16 @@ export class ViewerSession implements vscode.Disposable {
     try {
       const state = uri.scheme === 'file' ? await fileState(uri.fsPath) : undefined;
       let prev: { data: Uint8Array; read: number } | undefined;
+      const sending: Thenable<boolean>[] = [];
       let decoded = 0;
       let tail: Buffer = Buffer.alloc(0);
       for await (const piece of readUtf8(uri, { gzip: large.gzip, compression: large.compression, encoding: large.encoding, to: state?.size })) {
         if (!current()) return;
         large.encoding = piece.encoding;
-        if (prev) await this.panel.webview.postMessage({ type: 'chunk', version: generation, data: prev.data, done: false, read: prev.read } satisfies HostMessage);
+        if (prev) {
+          sending.push(this.panel.webview.postMessage({ type: 'chunk', version: generation, data: prev.data, done: false, read: prev.read } satisfies HostMessage));
+          if (sending.length >= CHUNKS_AHEAD) await sending.shift();
+        }
         prev = piece;
         decoded += piece.data.length;
         tail = tailOf(tail, piece.data);
@@ -623,11 +634,16 @@ export class ViewerSession implements vscode.Disposable {
     }
   }
 
+  /**
+   * The first change goes to the view at once. While the view works on it, more changes are
+   * collected: they go together when it is done (message "updated"), or after a while.
+   */
   private scheduleUpdate(): void {
     if (this.large) return;
     this.updatePending = true;
     clearTimeout(this.updateTimer);
-    this.updateTimer = setTimeout(() => this.flushUpdate(), this.lastSize > 5_000_000 ? 400 : 120);
+    const wait = this.updateSentAt ? Math.max(0, this.updateSentAt + MAX_UPDATE_WAIT_MS - Date.now()) : 0;
+    this.updateTimer = setTimeout(() => this.flushUpdate(), wait);
   }
 
   private flushUpdate(): void {
@@ -641,6 +657,7 @@ export class ViewerSession implements vscode.Disposable {
       return;
     }
     this.dirty = false;
+    this.updateSentAt = Date.now();
     const edits = this.edits;
     const base = this.syncedVersion;
     this.synced(doc);
@@ -762,6 +779,10 @@ export class ViewerSession implements vscode.Disposable {
         }
         case 'reload':
           await this.reload();
+          break;
+        case 'updated':
+          this.updateSentAt = 0;
+          if (this.updatePending) this.scheduleUpdate();
           break;
         case 'resync':
           this.edits = undefined;

@@ -1,6 +1,23 @@
 import { t } from '../../shared/i18n';
 import type { RenderReport } from '../../shared/protocol';
-import { defer, type App, type ColFilter, type View } from '../app';
+import type { App, ColFilter, View } from '../app';
+import { runJob, StepsJob } from '../compute';
+import {
+  cellText,
+  columnTotals,
+  columnValues,
+  filterRows,
+  filterTest,
+  Shape,
+  shapeOf,
+  sortRows,
+  valueLabel,
+  type Cell,
+  type CellReader,
+  type ColumnTotal,
+  type FilterValue,
+  type RowFilter,
+} from '../gridRows';
 import { resolveAtPathKey, tryUnpackJsonString } from '../inspect';
 import {
   childKey,
@@ -25,7 +42,7 @@ import {
   type JVal,
 } from '../json';
 import { icon } from '../icons';
-import { emptyState } from '../ui';
+import { busyBar, emptyState } from '../ui';
 import { lowerBound, type Parsed } from '../model';
 import { formatPathLabel } from '../pivot';
 import { compactJson, compileQuery, type Program } from '../query';
@@ -72,44 +89,8 @@ function promotedSegs(col: string): (string | number)[] {
   }
   return segs;
 }
-/**
- * JSON Lines whose records are not all kept in memory (large files): above this many rows,
- * sorting and column filters first read the values of the columns they need, in the background.
- */
-const HEAVY_ROWS = 200_000;
-
-/**
- * An object or array in a column read for sorting or filtering: its size and compact text
- * (cut at 2 000 characters), not the value itself, so a column of a large file stays small.
- */
-class Shape {
-  constructor(
-    readonly arr: boolean,
-    readonly size: number,
-    readonly text: string,
-  ) {}
-}
-
-type Cell = JVal | Shape | undefined;
-
-function shapeOf(v: JVal | undefined): Cell {
-  return v !== undefined && isContainer(v) ? new Shape(Array.isArray(v), sizeOf(v), compactJson(v).slice(0, 2000)) : v;
-}
 /** Values listed in a column filter before "… n more". */
 const FILTER_LIST = 500;
-/** Filter key of a missing cell. */
-const MISSING = '\u0000';
-
-interface FilterValue {
-  key: string;
-  v: Cell;
-  n: number;
-  /** Position in the sorted list. */
-  i: number;
-  /** Lower-case cell text, for the search box. */
-  text: string;
-}
-
 type Mode = 'records' | 'object' | 'scalar';
 
 /**
@@ -127,9 +108,10 @@ export class GridView implements View {
   private cellRange: { r0: number; c0: number; r1: number; c1: number } | null = null;
   private mode: Mode = 'records';
   private cols: string[] = [];
-  private rowIds: number[] = [];
+  private rowIds: readonly number[] = [];
   private sorted = false;
-  private idToRow: Map<number, number> | null = null;
+  /** Sorted rows: the row of each record + 1. */
+  private idToRow: Int32Array | null = null;
   private offsets = new Float64Array(1);
   private ratio = 1;
   private readonly heights = new Map<number, number>();
@@ -155,14 +137,16 @@ export class GridView implements View {
   private hiddenCount = 0;
   /** Column widths that come from the content, by column id. */
   private readonly autoWidths = new Map<string, number>();
-  /** Many rows of a large JSON Lines file: sort and filters use the column values read in the background. */
-  private heavy = false;
-  /** Large files: whole columns read for sort and filters, by column id (index = record number). */
+  /** Large files: whole columns that are not in the column store, read for sort and filters (index = record number). */
   private readonly colCache = new Map<string, Cell[]>();
   private colModel: unknown;
   private colRev = -1;
-  private colJob: { cols: string[]; stop: () => void } | undefined;
-  private colPct = 0;
+  /** Running work: the rows (filters and sort), the values in the filter popup, and the totals. */
+  private stopRows: (() => void) | undefined;
+  private rowsPct = 0;
+  private stopValues: (() => void) | undefined;
+  private stopTotals: (() => void) | undefined;
+  private totals: { sig: string; cols: ColumnTotal[] | undefined } = { sig: '', cols: undefined };
   /** The cell editor (an input over the cell), while a value is edited. */
   private editor: HTMLInputElement | null = null;
   /** The open filter popup: its column and the column's values. */
@@ -171,7 +155,6 @@ export class GridView implements View {
   private readonly fel: HTMLElement;
   private readonly cpel: HTMLElement;
   private colSearch = '';
-  private ftimer: ReturnType<typeof setTimeout> | undefined;
   private readonly resizes: ResizeObserver;
   private readonly gone = new AbortController();
 
@@ -179,7 +162,7 @@ export class GridView implements View {
     this.rowH = app.rh + 6;
     this.el = document.createElement('div');
     this.el.className = 'view grid';
-    this.el.innerHTML = `<div class="gscroll" role="table" tabindex="0" aria-label="${t('Grid')}"><div class="ghead" role="row"></div><div class="gbody"><div class="grows" role="rowgroup"></div></div><div class="gfoot" role="row" hidden></div></div>`;
+    this.el.innerHTML = `<div class="gscroll" role="grid" tabindex="0" aria-multiselectable="true" aria-label="${t('Grid')}"><div class="ghead" role="row" aria-rowindex="1"></div><div class="gbody"><div class="grows" role="rowgroup"></div></div><div class="gfoot" role="row" hidden></div></div>`;
     this.scroll = this.el.querySelector('.gscroll') as HTMLElement;
     this.head = this.el.querySelector('.ghead') as HTMLElement;
     this.bodyEl = this.el.querySelector('.gbody') as HTMLElement;
@@ -271,9 +254,10 @@ export class GridView implements View {
   }
 
   dispose(): void {
-    clearTimeout(this.ftimer);
     cancelAnimationFrame(this.dragRaf);
-    this.colJob?.stop();
+    this.stopRows?.();
+    this.stopValues?.();
+    this.stopTotals?.();
     this.resizes.disconnect();
     this.gone.abort();
   }
@@ -294,8 +278,7 @@ export class GridView implements View {
     this.paint();
     if (this.fcol !== null) {
       if (this.cols.includes(this.fcol)) {
-        this.fvalues = this.valuesOf(this.fcol);
-        this.paintFilterList();
+        this.readFilterValues();
         this.placeFilter();
       } else this.closeFilter();
     }
@@ -310,7 +293,7 @@ export class GridView implements View {
     const out: string[] = [];
     if (this.colsCut) out.push(t('Showing the first {0} columns', MAX_COLUMNS));
     if (this.hiddenCount > 0) out.push(t('{0} hidden', this.hiddenCount.toLocaleString()));
-    if (this.colJob) out.push(t('Reading column values for sort and filters… {0}%', this.colPct));
+    if (this.stopRows) out.push(t('Sorting and filtering… {0}%', this.rowsPct));
     return out;
   }
 
@@ -347,93 +330,48 @@ export class GridView implements View {
     this.refilter();
   }
 
-  /** A cell for sorting and filtering: from the column read in the background when there is one. */
-  private val(id: number, col: string): Cell {
-    if (this.heavy) {
-      const c = this.colCache.get(col);
-      if (c) return c[id];
+  /**
+   * Reads the cells of a column for work on every row. A large file has most columns in its column
+   * store; the others are read once, in one pass over the records (the cache keeps them).
+   */
+  private *readers(cols: readonly string[]): Generator<number, CellReader[]> {
+    const m = this.app.model;
+    const direct = (id: number, col: string) => shapeOf(this.cell(id, col));
+    if (!m.isJsonl || m.keepsAll) return cols.map((c) => (id) => this.cell(id, c));
+    const stored = cols.map((c) => this.storedColumn(c));
+    const missing = [...new Set(cols.filter((c, k) => !stored[k] && !this.colCache.has(c)))];
+    if (missing.length) {
+      const n = m.count;
+      const arrays = missing.map(() => new Array<Cell>(n));
+      for (let i = 0; i < n; i++) {
+        if ((i & 63) === 0) yield i / n;
+        const v = m.scanValue(i);
+        if (v !== undefined) missing.forEach((c, k) => (arrays[k][i] = shapeOf(this.cellOf(v, i, c))));
+      }
+      missing.forEach((c, k) => this.colCache.set(c, arrays[k]));
     }
-    return this.cell(id, col);
+    return cols.map((c, k) => {
+      const read = stored[k];
+      if (read) return read;
+      const cells = this.colCache.get(c);
+      return cells ? (id) => cells[id] : (id) => direct(id, c);
+    });
   }
 
-  /**
-   * Large files: reads the values of `cols` for every record, in time slices. The grid lays
-   * out again when they are there.
-   */
-  private readColumns(cols: string[]): void {
-    const m = this.app.model;
-    if (this.colJob && this.colJob.cols.join('\u0002') === cols.join('\u0002')) return;
-    this.colJob?.stop();
-    const n = m.count;
-    const arrays = cols.map(() => new Array<Cell>(n));
-    const keys = cols.map((c) => {
-      if (c === VALUE_COL) return null;
-      if (isPromotedCol(c)) return promotedSegs(c);
-      if (isComputedCol(c)) {
-        const def = this.app.state.grid.computedCols.find((x) => x.id === c);
-        if (!def) return { comp: null as Program | null };
-        let prog = this.compProgCache.get(def.expr);
-        if (prog === undefined) {
-          if (this.compProgCache.size >= 200) this.compProgCache.clear();
-          prog = compileQuery(def.expr).program ?? null;
-          this.compProgCache.set(def.expr, prog);
-        }
-        return { comp: prog };
-      }
-      return keyOf(c);
-    });
-    let i = 0;
-    let stop = () => undefined as void;
-    const job = { cols, stop: () => stop() };
-    this.colJob = job;
-    this.colPct = 0;
-    const step = () => {
-      if (this.colJob !== job || this.app.model !== m) return;
-      const end = performance.now() + 12;
-      for (; i < n; i++) {
-        const v = m.scanValue(i);
-        for (let k = 0; k < cols.length; k++) {
-          const key = keys[k];
-          let cell: JVal | undefined;
-          if (v === undefined) cell = undefined;
-          else if (key === null) cell = isObj(v) ? undefined : v;
-          else if (Array.isArray(key)) cell = getAt(v, key);
-          else if (typeof key === 'object') {
-            if (key.comp) {
-              try {
-                const res = key.comp.run(v);
-                cell = res.outs.length ? res.outs[0].v : undefined;
-              } catch {
-                cell = undefined;
-              }
-            }
-          } else {
-            cell = isObj(v) && Object.prototype.hasOwnProperty.call(v, key) ? v[key] : undefined;
-          }
-          arrays[k][i] = shapeOf(cell);
-        }
-        if ((i & 255) === 255 && performance.now() > end) {
-          i++;
-          break;
-        }
-      }
-      if (i < n) {
-        const pct = Math.floor((i / n) * 100);
-        if (pct !== this.colPct) {
-          this.colPct = pct;
-          this.app.paintChrome();
-        }
-        stop = defer(step);
-        return;
-      }
-      cols.forEach((c, k) => this.colCache.set(c, arrays[k]));
-      this.colJob = undefined;
-      this.rowSig = '';
-      this.render();
-      this.app.paintChrome();
-      this.app.stateChanged();
-    };
-    stop = defer(step);
+  private storedColumn(col: string): CellReader | undefined {
+    const store = this.app.model.columnStore;
+    if (!store || isComputedCol(col)) return undefined;
+    if (col === VALUE_COL) return () => undefined;
+    const c = store.get(isPromotedCol(col) ? promotedSegs(col) : [keyOf(col)]);
+    if (!c) return undefined;
+    // An unpacked record has fields that are not in the file.
+    if (isPromotedCol(col) && this.app.state.unpacked.size) return (id) => (this.app.unpackedOf(id).size ? this.cell(id, col) : c.value(id));
+    return (id) => c.value(id);
+  }
+
+  private *rowFilters(filters: readonly [string, ColFilter][]): Generator<number, RowFilter[]> {
+    const reads = yield* this.readers(filters.map(([c]) => c));
+    return filters.map(([, f], k) => ({ read: reads[k], test: filterTest(f) }));
   }
 
   /** The text a column shows in its header. */
@@ -458,11 +396,13 @@ export class GridView implements View {
       return i < this.rowIds.length && this.rowIds[i] === id ? i : -1;
     }
     if (!this.idToRow) {
-      const map = new Map<number, number>();
-      for (let i = 0; i < this.rowIds.length; i++) map.set(this.rowIds[i], i);
+      let max = -1;
+      for (const x of this.rowIds) if (x > max) max = x;
+      const map = new Int32Array(max + 1);
+      for (let i = 0; i < this.rowIds.length; i++) map[this.rowIds[i]] = i + 1;
       this.idToRow = map;
     }
-    return this.idToRow.get(id) ?? -1;
+    return (this.idToRow[id] ?? 0) - 1;
   }
 
   onActiveChanged(scroll: boolean): void {
@@ -482,6 +422,13 @@ export class GridView implements View {
     this.markRows();
   }
 
+  /** Tells a screen reader which row the arrow keys are on. */
+  private markActive(): void {
+    const id = `gr-${this.app.model.isJsonl ? this.app.state.active : this.jsonActive}`;
+    if (document.getElementById(id)) this.scroll.setAttribute('aria-activedescendant', id);
+    else this.scroll.removeAttribute('aria-activedescendant');
+  }
+
   /** The current and selected rows on screen get their marks. A scroll paints the rows anyway. */
   private markRows(): void {
     const s = this.app.state;
@@ -492,7 +439,9 @@ export class GridView implements View {
       el.classList.toggle('act', jsonl ? s.active === id : this.jsonActive === id);
       el.classList.toggle('sel', jsonl && s.selected.has(id));
       el.classList.toggle('bookmarked', jsonl && s.bookmarks.has(id));
+      el.setAttribute('aria-selected', String(el.classList.contains('act') || el.classList.contains('sel')));
     }
+    this.markActive();
   }
 
   stepMatch(dir: 1 | -1): void {
@@ -599,11 +548,14 @@ export class GridView implements View {
       return col === OKEY ? key : (this.rootValue() as JObj)[key];
     }
     const p = this.record(id);
-    if (p.kind !== 'value') return undefined;
-    if (col === VALUE_COL) return isObj(p.value) ? undefined : p.value;
+    return p.kind === 'value' ? this.cellOf(p.value, id, col) : undefined;
+  }
+
+  private cellOf(value: JVal, id: number, col: string): JVal | undefined {
+    if (col === VALUE_COL) return isObj(value) ? undefined : value;
     if (isPromotedCol(col)) {
       const unp = this.app.unpackedOf(id);
-      return unp.size > 0 ? resolveAtPathKey(p.value, promotedPathKey(col), unp) : getAt(p.value, promotedSegs(col));
+      return unp.size > 0 ? resolveAtPathKey(value, promotedPathKey(col), unp) : getAt(value, promotedSegs(col));
     }
     if (isComputedCol(col)) {
       const def = this.app.state.grid.computedCols.find((x) => x.id === col);
@@ -617,15 +569,15 @@ export class GridView implements View {
       }
       if (!prog) return undefined;
       try {
-        const res = prog.run(p.value);
+        const res = prog.run(value);
         return res.outs.length ? res.outs[0].v : undefined;
       } catch {
         return undefined;
       }
     }
-    if (!isObj(p.value)) return undefined;
+    if (!isObj(value)) return undefined;
     const key = keyOf(col);
-    return Object.prototype.hasOwnProperty.call(p.value, key) ? p.value[key] : undefined;
+    return Object.prototype.hasOwnProperty.call(value, key) ? value[key] : undefined;
   }
 
   private buildVisibleCols(raw: string[]): void {
@@ -721,7 +673,8 @@ export class GridView implements View {
     }
     // 2. The rows after the search & global row filters. Computed again only when the lines or the matches change.
     const baseSig = `${m.count}|${m.revision}|${app.matchesVersion}|${q}|${app.globalFilterSig()}`;
-    if (baseSig !== this.baseSig) {
+    const baseChanged = baseSig !== this.baseSig;
+    if (baseChanged) {
       this.baseSig = baseSig;
       // One JSON document with a JSONPath or jq query: a row matches when a result is inside it.
       const hits = !m.isJsonl && app.query.program ? new Set(app.treeMatches.map((k) => decodeKey(k)[0])) : null;
@@ -757,64 +710,81 @@ export class GridView implements View {
       this.colModel = m;
       this.colRev = m.revision;
       this.colCache.clear();
-      this.colJob?.stop();
-      this.colJob = undefined;
     }
-    this.heavy = m.isJsonl && !m.keepsAll && this.baseIds.length > HEAVY_ROWS;
-    let filters = this.activeFilters();
+    const filters = this.activeFilters();
     const g = app.state.grid.sort;
-    const allSorts = [
+    const sorts = [
       ...(g && (g.col === NUM || this.cols.includes(g.col)) ? [g] : []),
       ...(app.state.grid.extraSorts ?? []).filter((s) => s.col === NUM || this.cols.includes(s.col)),
     ];
-    let activeSorts = allSorts;
-    if (this.heavy) {
-      // The columns are read first; until then the rows show in file order.
-      const need = new Set<string>(filters.map(([c]) => c));
-      for (const s of activeSorts) if (s.col !== NUM) need.add(s.col);
-      if (this.fcol !== null) need.add(this.fcol);
-      const missing = [...need].filter((c) => !this.colCache.has(c));
-      if (missing.length) {
-        this.readColumns([...need]);
-        filters = [];
-        activeSorts = [];
-      }
-    }
-    const rowSig = JSON.stringify([activeSorts, filters.map(([c, f]) => [c, f.text, f.min ?? '', f.max ?? '', [...f.exclude]])]);
-    if (rowSig !== this.rowSig) {
-      this.rowSig = rowSig;
-      let ids = this.baseIds;
-      if (filters.length) ids = ids.filter((id) => this.passes(id, filters));
-      if (activeSorts.length) {
-        const keyCols = activeSorts.map((s) => (s.col === NUM ? null : ids.map((id) => this.val(id, s.col))));
-        const order = ids.map((_, k) => k);
-        order.sort((a, b) => {
-          for (let si = 0; si < activeSorts.length; si++) {
-            const s = activeSorts[si];
-            const keys = keyCols[si];
-            if (!keys) {
-              const d = s.dir * (ids[a] - ids[b]);
-              if (d !== 0) return d;
-              continue;
-            }
-            const ma = keys[a] === undefined;
-            const mb = keys[b] === undefined;
-            if (ma !== mb) return ma ? 1 : -1;
-            const c = s.dir * compare(keys[a], keys[b]);
-            if (c !== 0) return c;
-          }
-          return ids[a] - ids[b];
-        });
-        ids = order.map((k) => ids[k]);
-      }
-      this.rowIds = ids;
-      this.sorted = activeSorts.length > 0;
-      this.idToRow = null;
-      this.cellRange = null;
-    }
+    const rowSig = JSON.stringify([sorts, filters.map(([c, f]) => [c, f.text, f.min ?? '', f.max ?? '', [...f.exclude]])]);
+    if (rowSig !== this.rowSig) this.layoutRows(rowSig, filters, sorts, baseChanged);
     this.computeOffsets();
     this.paintHead();
     this.paintFooter();
+  }
+
+  /** Filters and sorts the rows. Many rows: in the background, and the rows on screen stay until then. */
+  private layoutRows(rowSig: string, filters: [string, ColFilter][], sorts: { col: string; dir: 1 | -1 }[], baseChanged: boolean): void {
+    this.rowSig = rowSig;
+    this.stopRows?.();
+    this.stopRows = undefined;
+    const m = this.app.model;
+    const ids = this.baseIds;
+    const show = (rows: readonly number[], sorted: boolean) => {
+      this.rowIds = rows;
+      this.sorted = sorted;
+      this.idToRow = null;
+      this.cellRange = null;
+    };
+    if (!filters.length && !sorts.length) {
+      show(ids, false);
+      return;
+    }
+    if (m.isJsonl && m.large && !m.complete) {
+      // The end of the scan lays the rows out again, and its columns make this fast.
+      this.rowSig = '';
+      show(ids, false);
+      return;
+    }
+    const steps = function* (this: GridView): Generator<number, readonly number[]> {
+      const kept = yield* filterRows(ids, yield* this.rowFilters(filters));
+      if (!sorts.length) return kept;
+      const cols = sorts.filter((s) => s.col !== NUM).map((s) => s.col);
+      const reads = yield* this.readers(cols);
+      return yield* sortRows(
+        kept,
+        sorts.map((s) => ({ read: s.col === NUM ? undefined : reads[cols.indexOf(s.col)], dir: s.dir })),
+      );
+    };
+    let later = false;
+    this.rowsPct = 0;
+    this.stopRows = runJob(
+      new StepsJob(steps.call(this)),
+      {
+        wanted: () => this.app.model === m,
+        progress: (share) => {
+          const pct = Math.floor(share * 100);
+          if (!later || pct === this.rowsPct) return;
+          this.rowsPct = pct;
+          this.app.paintChrome();
+        },
+        done: (job) => {
+          this.stopRows = undefined;
+          show(job.value as readonly number[], sorts.length > 0);
+          if (!later) return;
+          this.computeOffsets();
+          this.paintFooter();
+          this.paint();
+          if (this.fcol !== null) this.paintFilterFoot();
+          this.app.paintChrome();
+          this.app.stateChanged();
+        },
+      },
+      40,
+    );
+    later = true;
+    if (this.stopRows && baseChanged) show(ids, false);
   }
 
   private computeOffsets(): void {
@@ -907,7 +877,7 @@ export class GridView implements View {
         if (i === lastPin) cls.push('last-pin');
         if (on) cls.push('filtered');
         const style = isPin ? `width:var(--w${i});left:var(--x${i})` : `width:var(--w${i})`;
-        return `<div class="${cls.join(' ')}" role="columnheader" tabindex="0" aria-sort="${sortState}" data-col="${esc(c)}" style="${style}" title="${esc(this.label(c))}">${pinMark}<span class="gh-l">${label}</span>${sorted}${fbtn}<span class="rz" data-rz="${esc(c)}"></span></div>`;
+        return `<div class="${cls.join(' ')}" role="columnheader" aria-colindex="${i + 1}" tabindex="0" aria-sort="${sortState}" data-col="${esc(c)}" style="${style}" title="${esc(this.label(c))}">${pinMark}<span class="gh-l">${label}</span>${sorted}${fbtn}<span class="rz" data-rz="${esc(c)}"></span></div>`;
       })
       .join('');
   }
@@ -922,34 +892,48 @@ export class GridView implements View {
     cols.forEach((c, i) => {
       if (c === NUM || pinned.has(c)) lastPin = i;
     });
-    const sampleN = Math.min(this.rowIds.length, 10_000);
+    const data = cols.filter((c) => c !== NUM);
+    const totals = this.columnTotalsOf(data);
+    const rows = this.rowIds.length;
     this.footEl.innerHTML = cols
       .map((c, i) => {
         const isPin = c === NUM || pinned.has(c);
         const pinCls = isPin ? ` sticky${i === lastPin ? ' last-pin' : ''}` : '';
         const style = isPin ? `style="width:var(--w${i});left:var(--x${i})"` : `style="width:var(--w${i})"`;
-        if (c === NUM) return `<div class="gf-cell num${pinCls}" ${style}>Σ</div>`;
-        let nonNull = 0;
-        let numCount = 0;
-        let sum = 0;
-        for (let r = 0; r < sampleN; r++) {
-          const v = this.val(this.rowIds[r], c);
-          if (v !== undefined && v !== null) {
-            nonNull++;
-            const n = typeof v === 'number' ? v : v instanceof RawNum ? Number(v.src) : NaN;
-            if (Number.isFinite(n)) {
-              numCount++;
-              sum += n;
-            }
-          }
-        }
-        const txt =
-          numCount > 0 && numCount >= nonNull * 0.5
-            ? `Σ ${Number(sum.toPrecision(5)).toLocaleString()} · μ ${Number((sum / numCount).toPrecision(4)).toLocaleString()}`
-            : `${Math.round((nonNull / sampleN) * 100)}%`;
-        return `<div class="gf-cell mono dim${pinCls}" ${style} title="${esc(txt)}">${esc(txt)}</div>`;
+        if (c === NUM) return `<div class="gf-cell num${pinCls}" role="gridcell" aria-colindex="${i + 1}" ${style}>Σ</div>`;
+        const x = totals?.[data.indexOf(c)];
+        const txt = !x
+          ? '…'
+          : x.numbers > 0 && x.numbers >= x.filled * 0.5
+            ? `Σ ${Number(x.sum.toPrecision(5)).toLocaleString()} · μ ${Number((x.sum / x.numbers).toPrecision(4)).toLocaleString()}`
+            : `${Math.round((x.filled / rows) * 100)}%`;
+        return `<div class="gf-cell mono dim${pinCls}" role="gridcell" aria-colindex="${i + 1}" ${style} title="${esc(txt)}">${esc(txt)}</div>`;
       })
       .join('');
+  }
+
+  /** The totals of all rows on screen. Undefined while they are counted; the footer is painted again then. */
+  private columnTotalsOf(cols: string[]): ColumnTotal[] | undefined {
+    const m = this.app.model;
+    const sig = JSON.stringify([this.baseSig, this.rowSig, !!this.stopRows, cols]);
+    if (this.totals.sig === sig) return this.totals.cols;
+    this.stopTotals?.();
+    const mine: { sig: string; cols: ColumnTotal[] | undefined } = (this.totals = { sig, cols: undefined });
+    const ids = this.rowIds;
+    const steps = function* (this: GridView): Generator<number, ColumnTotal[]> {
+      const reads = m.isJsonl && !m.keepsAll ? cols.map((c): CellReader => this.storedColumn(c) ?? ((id) => this.cell(id, c))) : cols.map((c): CellReader => (id) => this.cell(id, c));
+      return yield* columnTotals(ids, reads);
+    };
+    let later = false;
+    this.stopTotals = runJob(new StepsJob(steps.call(this)), {
+      wanted: () => this.app.model === m && this.totals === mine,
+      done: (job) => {
+        mine.cols = job.value;
+        if (later) this.paintFooter();
+      },
+    });
+    later = true;
+    return mine.cols;
   }
 
   // ---------- painting ----------
@@ -987,11 +971,14 @@ export class GridView implements View {
     const html: string[] = [];
     let i = first;
     while (i < this.rowIds.length && this.offsets[i] < virtTop + vh + this.rowH * 4) {
-      html.push(this.rowHtml(this.rowIds[i]));
+      html.push(this.rowHtml(this.rowIds[i], i));
       i++;
     }
     this.rowsEl.style.transform = `translateY(${st + this.offsets[first] - virtTop}px)`;
     this.rowsEl.innerHTML = html.join('');
+    this.scroll.setAttribute('aria-rowcount', String(this.rowIds.length + 1));
+    this.scroll.setAttribute('aria-colcount', String(this.allCols().length));
+    this.markActive();
     if (this.cellRange) this.markRangeCells();
     this.measure(first);
   }
@@ -1025,7 +1012,7 @@ export class GridView implements View {
     }
   }
 
-  private rowHtml(id: number): string {
+  private rowHtml(id: number, row: number): string {
     const app = this.app;
     const jsonl = app.model.isJsonl;
     const active = jsonl ? app.state.active === id : this.jsonActive === id;
@@ -1043,24 +1030,24 @@ export class GridView implements View {
     const open = app.state.grid.open;
     const unpacked = app.unpackedOf(id);
     if (p.kind === 'error') {
-      cells.push(`<div class="gc num sticky last-pin" role="cell" style="width:var(--w0);left:var(--x0)">${id + 1}</div>`);
-      cells.push(`<div class="gc err-cell" role="cell">${icon('warning', 12)}<span>${esc(p.message)}</span></div>`);
+      cells.push(`<div class="gc num sticky last-pin" role="gridcell" aria-colindex="1" style="width:var(--w0);left:var(--x0)">${id + 1}</div>`);
+      cells.push(`<div class="gc err-cell" role="gridcell" aria-colindex="2">${icon('warning', 12)}<span>${esc(p.message)}</span></div>`);
     } else {
       cols.forEach((c, i) => {
         const isPin = c === NUM || pinned.has(c);
         const pinCls = isPin ? ` sticky${i === lastPin ? ' last-pin' : ''}` : '';
         const style = isPin ? `style="width:var(--w${i});left:var(--x${i})"` : `style="width:var(--w${i})"`;
         if (c === NUM) {
-          cells.push(`<div class="gc num${pinCls}" role="cell" ${style}>${jsonl ? id + 1 : id}</div>`);
+          cells.push(`<div class="gc num${pinCls}" role="gridcell" aria-colindex="${i + 1}" ${style}>${jsonl ? id + 1 : id}</div>`);
           return;
         }
         const v = this.cell(id, c);
         if (v === undefined) {
-          cells.push(`<div class="gc miss${pinCls}" role="cell" ${style}></div>`);
+          cells.push(`<div class="gc miss${pinCls}" role="gridcell" aria-colindex="${i + 1}" ${style}></div>`);
           return;
         }
         if (c === OKEY) {
-          cells.push(`<div class="gc tk${pinCls}" role="cell" ${style} title="${esc(String(v))}">${esc(String(v))}</div>`);
+          cells.push(`<div class="gc tk${pinCls}" role="gridcell" aria-colindex="${i + 1}" ${style} title="${esc(String(v))}">${esc(String(v))}</div>`);
           return;
         }
         const rel = this.cellPath(id, c);
@@ -1070,7 +1057,7 @@ export class GridView implements View {
             const key = `${id}|${rel}`;
             const isOpen = open.has(key);
             cells.push(
-              `<div class="gc${pinCls}" role="cell" ${style}>${chip(parsed, key, isOpen)}<button class="pill unpack-btn on" data-unpack="${esc(rel)}" title="${esc(t('Fold unpacked JSON'))}">↩</button></div>`,
+              `<div class="gc${pinCls}" role="gridcell" aria-colindex="${i + 1}" ${style}>${chip(parsed, key, isOpen)}<button class="pill unpack-btn on" data-unpack="${esc(rel)}" title="${esc(t('Fold unpacked JSON'))}">↩</button></div>`,
             );
             if (isOpen) details.push(this.detailHtml(id, c, parsed));
             return;
@@ -1079,7 +1066,7 @@ export class GridView implements View {
         if (isContainer(v)) {
           const key = `${id}|${rel}`;
           const isOpen = open.has(key);
-          cells.push(`<div class="gc${pinCls}" role="cell" ${style}>${chip(v, key, isOpen)}</div>`);
+          cells.push(`<div class="gc${pinCls}" role="gridcell" aria-colindex="${i + 1}" ${style}>${chip(v, key, isOpen)}</div>`);
           if (isOpen) details.push(this.detailHtml(id, c, v));
           return;
         }
@@ -1089,7 +1076,7 @@ export class GridView implements View {
         const cls = primClass(v) + (typeof v === 'number' || v instanceof RawNum ? ' right' : '') + pinCls;
         const canUnpack = typeof v === 'string' && v.length <= 262_144 && tryUnpackJsonString(v) !== undefined;
         const ubtn = canUnpack ? `<button class="pill unpack-btn" data-unpack="${esc(rel)}" title="${esc(t('Unpack JSON'))}">{…}</button>` : '';
-        cells.push(`<div class="gc ${cls}" role="cell" ${style} title="${esc(txt.slice(0, 1000))}"><span class="gc-t">${esc(shown)}</span>${ubtn}</div>`);
+        cells.push(`<div class="gc ${cls}" role="gridcell" aria-colindex="${i + 1}" ${style} title="${esc(txt.slice(0, 1000))}"><span class="gc-t">${esc(shown)}</span>${ubtn}</div>`);
       });
     }
     const cls = ['grow'];
@@ -1098,7 +1085,7 @@ export class GridView implements View {
     if (bm) cls.push('bookmarked');
     if (p.kind === 'error') cls.push('err');
     const det = details.length ? `<div class="gdetail">${details.join('')}</div>` : '';
-    return `<div class="${cls.join(' ')}" data-id="${id}" role="row"><div class="gcells">${cells.join('')}</div>${det}</div>`;
+    return `<div class="${cls.join(' ')}" data-id="${id}" id="gr-${id}" role="row" aria-rowindex="${row + 2}" aria-selected="${sel || active}"><div class="gcells">${cells.join('')}</div>${det}</div>`;
   }
 
   /** Path key of a top-level cell, relative to the record. */
@@ -1811,48 +1798,33 @@ export class GridView implements View {
     return out;
   }
 
-  private passes(id: number, filters: [string, ColFilter][]): boolean {
-    for (const [c, f] of filters) {
-      const v = this.val(id, c);
-      if (f.exclude.size && f.exclude.has(valueKey(v))) return false;
-      if (f.text) {
-        const q = f.text.toLowerCase();
-        if (!cellText(v).toLowerCase().includes(q) && !valueLabel(v).toLowerCase().includes(q)) return false;
-      }
-      if (f.min !== undefined && f.min !== '' && !Number.isNaN(Number(f.min))) {
-        if (typeof v !== 'number' && !(v instanceof RawNum)) return false;
-        if (compareNumbers(v, parseNumLiteral(f.min)) < 0) return false;
-      }
-      if (f.max !== undefined && f.max !== '' && !Number.isNaN(Number(f.max))) {
-        if (typeof v !== 'number' && !(v instanceof RawNum)) return false;
-        if (compareNumbers(v, parseNumLiteral(f.max)) > 0) return false;
-      }
-    }
-    return true;
-  }
-
-  /** Distinct values of a column, with counts, among the rows the other filters keep. */
-  private valuesOf(col: string): FilterValue[] {
+  /** Reads the different values of the popup's column, among the rows the other filters keep. */
+  private readFilterValues(): void {
+    const col = this.fcol;
+    if (col === null) return;
+    const m = this.app.model;
+    const ids = this.baseIds;
     const others = this.activeFilters(col);
-    // Large files: the list waits for the columns read in the background (the grid paints it then).
-    if (this.heavy && [col, ...others.map(([c]) => c)].some((c) => !this.colCache.has(c))) return [];
-    const map = new Map<string, FilterValue>();
-    for (const id of this.baseIds) {
-      if (others.length && !this.passes(id, others)) continue;
-      const v = this.val(id, col);
-      const key = valueKey(v);
-      const e = map.get(key);
-      if (e) e.n++;
-      else map.set(key, { key, v, n: 1, i: 0, text: cellText(v).toLowerCase() });
-    }
-    const out = [...map.values()].sort((a, b) => {
-      const ma = a.v === undefined;
-      const mb = b.v === undefined;
-      if (ma !== mb) return ma ? 1 : -1;
-      return compare(a.v, b.v) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    this.stopValues?.();
+    const steps = function* (this: GridView): Generator<number, FilterValue[]> {
+      const [read] = yield* this.readers([col]);
+      return yield* columnValues(ids, read, yield* this.rowFilters(others));
+    };
+    this.stopValues = runJob(new StepsJob(steps.call(this)), {
+      wanted: () => this.app.model === m && this.fcol === col,
+      done: (job) => {
+        this.fvalues = job.value as FilterValue[];
+        const range = this.fel.querySelector('.gf-range') as HTMLElement | null;
+        if (range) range.hidden &&= !this.fvalues.some((x) => typeof x.v === 'number' || x.v instanceof RawNum);
+        const stats = this.fel.querySelector('.gf-stats');
+        if (stats) stats.innerHTML = statsHtml(this.fvalues);
+        this.paintFilterList();
+      },
+      progress: (share) => {
+        const stats = this.fel.querySelector('.gf-stats');
+        if (stats && !this.fvalues.length) stats.innerHTML = busyBar(share);
+      },
     });
-    out.forEach((x, i) => (x.i = i));
-    return out;
   }
 
   private filterOf(col: string): ColFilter {
@@ -1889,17 +1861,14 @@ export class GridView implements View {
     this.closeColPicker();
     this.app.onPopoverOpened('grid-filter');
     this.fcol = col;
-    this.fvalues = this.valuesOf(col);
+    this.fvalues = [];
     const f = this.app.state.grid.filters.get(col);
     const name = this.label(col);
-    const hasNums = this.fvalues.some((x) => typeof x.v === 'number' || x.v instanceof RawNum) || !!(f?.min || f?.max);
-    const rangeHtml = hasNums
-      ? `<div class="gf-range"><input type="text" inputmode="decimal" data-fmin placeholder="${esc(t('Min'))}" aria-label="${esc(t('Min'))}" value="${esc(f?.min ?? '')}"><input type="text" inputmode="decimal" data-fmax placeholder="${esc(t('Max'))}" aria-label="${esc(t('Max'))}" value="${esc(f?.max ?? '')}"></div>`
-      : '';
+    const rangeHtml = `<div class="gf-range"${f?.min || f?.max ? '' : ' hidden'}><input type="text" inputmode="decimal" data-fmin placeholder="${esc(t('Min'))}" aria-label="${esc(t('Min'))}" value="${esc(f?.min ?? '')}"><input type="text" inputmode="decimal" data-fmax placeholder="${esc(t('Max'))}" aria-label="${esc(t('Max'))}" value="${esc(f?.max ?? '')}"></div>`;
     this.fel.setAttribute('aria-label', t('Filter {0}', name));
     this.fel.innerHTML = `
       <div class="gf-title" title="${esc(name)}">${icon('filter', 12)}<span>${esc(name)}</span></div>
-      <div class="gf-stats dim">${statsHtml(this.fvalues)}</div>
+      <div class="gf-stats dim"></div>
       <div class="gf-sort">
         <button class="btn" data-fsort="1">${icon('chev-up', 11)}${t('Sort ascending')}</button>
         <button class="btn" data-fsort="-1">${icon('chev-down', 11)}${t('Sort descending')}</button>
@@ -1910,7 +1879,7 @@ export class GridView implements View {
       <div class="gf-list" role="group"></div>
       <div class="gf-foot"><button class="btn gf-clear">${t('Clear filter')}</button><span class="spring"></span><span class="dim gf-count"></span></div>`;
     this.fel.hidden = false;
-    this.paintFilterList();
+    this.readFilterValues();
     this.paintHead();
     this.placeFilter();
     const input = this.fel.querySelector('input[type="search"]') as HTMLInputElement;
@@ -1921,7 +1890,8 @@ export class GridView implements View {
   closeFilter(focusGrid = false): void {
     if (this.fcol === null) return;
     this.app.onPopoverClosed('grid-filter');
-    clearTimeout(this.ftimer);
+    this.stopValues?.();
+    this.stopValues = undefined;
     const col = this.fcol;
     this.fcol = null;
     this.fel.hidden = true;
@@ -2004,12 +1974,8 @@ export class GridView implements View {
     if (input.hasAttribute('data-fmin')) f.min = input.value.trim() || undefined;
     else if (input.hasAttribute('data-fmax')) f.max = input.value.trim() || undefined;
     else f.text = input.value.trim();
-    clearTimeout(this.ftimer);
-    this.ftimer = setTimeout(() => {
-      if (this.fcol === null) return;
-      this.refilter();
-      this.paintFilterList();
-    }, 120);
+    this.refilter();
+    this.paintFilterList();
   }
 
   private onFilterChange(e: Event): void {
@@ -2049,24 +2015,6 @@ export class GridView implements View {
 
 function isFilterActive(f: ColFilter | undefined): boolean {
   return !!f && (!!f.text || f.exclude.size > 0 || !!(f.min && f.min.length) || !!(f.max && f.max.length));
-}
-
-/** Key that groups equal cells in a column filter. Strings and numbers never share a key. */
-function valueKey(v: Cell): string {
-  if (v === undefined) return MISSING;
-  if (v instanceof Shape) return 'j' + v.text;
-  if (v === null) return 'z';
-  if (typeof v === 'boolean') return v ? 'b1' : 'b0';
-  if (typeof v === 'number' || v instanceof RawNum) return 'n' + plainText(v);
-  if (typeof v === 'string') return 's' + v;
-  return 'j' + compactJson(v);
-}
-
-/** Text a column filter searches: the shown text, or compact JSON for objects and arrays. */
-function cellText(v: Cell): string {
-  if (v === undefined) return '';
-  if (v instanceof Shape) return v.text;
-  return isContainer(v) ? compactJson(v) : plainText(v);
 }
 
 /** The type of a cell, for the column statistics. */
@@ -2168,12 +2116,6 @@ function statsHtml(values: FilterValue[]): string {
   return lines.map((l) => `<div>${esc(l)}</div>`).join('') + histHtml;
 }
 
-function valueLabel(v: Cell): string {
-  if (v === undefined) return t('(missing)');
-  if (v === '') return t('(empty string)');
-  return cellText(v);
-}
-
 function valueClass(v: Cell): string {
   if (v === undefined || v === '') return 'dim';
   if (v instanceof Shape) return 'tp';
@@ -2183,25 +2125,4 @@ function valueClass(v: Cell): string {
 function chip(v: JVal, key: string, open: boolean): string {
   const label = t(open ? 'Collapse {0}' : 'Expand {0}', t(kindOf(v)));
   return `<button class="vchip${open ? ' open' : ''}" data-c="${esc(key)}" aria-expanded="${open}" title="${esc(label)}">${icon(open ? 'chev-down' : 'chev-right', 10)}${summary(v as JObj)}</button>`;
-}
-
-function rank(v: Cell): number {
-  if (v === undefined) return 6;
-  if (v === null) return 5;
-  if (v instanceof Shape) return 3;
-  if (typeof v === 'number' || v instanceof RawNum) return 0;
-  if (typeof v === 'string') return 1;
-  if (typeof v === 'boolean') return 2;
-  return 3;
-}
-
-function compare(a: Cell, b: Cell): number {
-  const ra = rank(a);
-  const rb = rank(b);
-  if (ra !== rb) return ra - rb;
-  if (ra === 0) return compareNumbers(a as number | RawNum, b as number | RawNum);
-  if (ra === 1) return (a as string).localeCompare(b as string);
-  if (ra === 2) return Number(a) - Number(b);
-  if (ra === 3) return (a instanceof Shape ? a.size : sizeOf(a as JObj)) - (b instanceof Shape ? b.size : sizeOf(b as JObj));
-  return 0;
 }

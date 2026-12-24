@@ -1,8 +1,9 @@
 // Zero-dependency interactive SVG chart builder for JSON / JSON Lines datasets.
 // Supports: Time-Series Multi-Line (avg/p50/p95/count), Grouped Bar, and 2D Scatter Plot (click point -> jump to line).
+import { t } from '../shared/i18n';
 import type { JsonPath } from '../shared/protocol';
-import { esc, getAt, plainText, RawNum, type JVal } from './json';
-import { parseTimestampMs } from './inspect';
+import { esc, plainText, RawNum, type JVal } from './json';
+import { finish, ListRows, RowJob, type FieldReader, type Rows } from './rows';
 import { QuantileSketch } from './sketch';
 
 export type ChartKind = 'timeseries' | 'bar' | 'scatter';
@@ -48,10 +49,106 @@ function fmtTimeShort(ms: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
 }
 
-export function buildChartSvg(
-  records: Iterable<{ line: number; value: JVal }>,
-  cfg: ChartConfig,
-): ChartResult {
+/** Points a scatter plot draws. Of more, it draws a random sample. */
+const MAX_POINTS = 2500;
+
+/** Numbers one after another, in arrays that grow. */
+class Series {
+  n = 0;
+  x = new Float64Array(1024);
+  y = new Float64Array(1024);
+  line = new Uint32Array(1024);
+
+  push(x: number, y: number, line: number): void {
+    if (this.n === this.x.length) {
+      const grow = <T extends Float64Array | Uint32Array>(a: T): T => {
+        const b = new (a.constructor as new (n: number) => T)(a.length * 2);
+        b.set(a);
+        return b;
+      };
+      this.x = grow(this.x);
+      this.y = grow(this.y);
+      this.line = grow(this.line);
+    }
+    this.x[this.n] = x;
+    this.y[this.n] = y;
+    this.line[this.n++] = line;
+  }
+}
+
+/** Collects what a chart needs from all records, in slices. */
+export class ChartJob extends RowJob {
+  /** Scatter: the drawn points, and how many there are. */
+  readonly points: { x: number; y: number; line: number; group: string }[] = [];
+  pointCount = 0;
+  private seed = 1;
+  /** Bar chart: one entry per label. */
+  readonly bars = new Map<string, { count: number; nums: number; sum: number; sketch?: QuantileSketch }>();
+  /** Time series. */
+  readonly samples = new Series();
+  private readonly fx: FieldReader;
+  private readonly ft: () => number;
+  private readonly fy: FieldReader | null;
+  private readonly fg: FieldReader | null;
+  private readonly percentile: boolean;
+
+  constructor(
+    rows: Rows,
+    readonly cfg: ChartConfig,
+  ) {
+    super(rows);
+    this.fx = rows.field(cfg.xPath);
+    this.ft = rows.time(cfg.xPath);
+    this.fy = cfg.yPath && rows.field(cfg.yPath);
+    this.fg = cfg.groupPath?.length ? rows.field(cfg.groupPath) : null;
+    this.percentile = cfg.metric === 'p50' || cfg.metric === 'p95';
+  }
+
+  protected add(): void {
+    const { kind } = this.cfg;
+    if (kind === 'timeseries') {
+      const ts = this.ft();
+      const y = this.fy ? numOf(this.fy()) : 1;
+      if (ts === ts && y !== null) this.samples.push(ts, y, this.rows.line);
+      return;
+    }
+    const xv = this.fx();
+    if (kind === 'bar') {
+      const label = xv === undefined ? '(missing)' : plainText(xv).slice(0, 32) || '(empty)';
+      let b = this.bars.get(label);
+      if (!b) this.bars.set(label, (b = { count: 0, nums: 0, sum: 0 }));
+      b.count++;
+      const yv = this.fy ? numOf(this.fy()) : null;
+      if (yv === null) return;
+      b.nums++;
+      b.sum += yv;
+      if (this.percentile) (b.sketch ??= new QuantileSketch()).add(yv);
+    } else {
+      const x = numOf(xv);
+      const y = this.fy ? numOf(this.fy()) : null;
+      if (x === null || y === null) return;
+      let at = this.pointCount++;
+      if (at >= MAX_POINTS) {
+        // Reservoir sampling: every point has the same chance to be drawn. The same file gives the same plot.
+        this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
+        at = Math.floor((this.seed / 4294967296) * this.pointCount);
+        if (at >= MAX_POINTS) return;
+      }
+      this.points[at] = { x, y, line: this.rows.line, group: this.fg ? plainText(this.fg() ?? '') || '(none)' : 'all' };
+    }
+  }
+
+  result(): ChartResult {
+    return chartSvg(this);
+  }
+}
+
+export function buildChartSvg(records: Iterable<JVal>, cfg: ChartConfig): ChartResult {
+  return finish(new ChartJob(new ListRows(records), cfg)).result();
+}
+
+function chartSvg(job: ChartJob): ChartResult {
+  const { cfg } = job;
   const W = cfg.width ?? 760;
   const H = cfg.height ?? 320;
   const padL = 56;
@@ -62,17 +159,9 @@ export function buildChartSvg(
   const plotH = H - padT - padB;
 
   if (cfg.kind === 'scatter') {
-    const pts: { x: number; y: number; line: number; group: string }[] = [];
+    const pts = [...job.points].sort((a, b) => a.line - b.line);
     const groups = new Map<string, number>();
-    for (const { line, value } of records) {
-      if (pts.length >= 2500) break;
-      const xv = numOf(getAt(value, cfg.xPath));
-      const yv = cfg.yPath ? numOf(getAt(value, cfg.yPath)) : null;
-      if (xv === null || yv === null) continue;
-      const g = cfg.groupPath?.length ? plainText(getAt(value, cfg.groupPath) ?? '') || '(none)' : 'all';
-      if (!groups.has(g)) groups.set(g, groups.size);
-      pts.push({ x: xv, y: yv, line, group: g });
-    }
+    for (const p of pts) if (!groups.has(p.group)) groups.set(p.group, groups.size);
     if (!pts.length) {
       return { svg: `<svg viewBox="0 0 ${W} ${H}" class="chart-svg"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="currentColor" opacity="0.6">No numeric X/Y pairs found.</text></svg>`, pointCount: 0, summary: '0 points' };
     }
@@ -108,40 +197,23 @@ export function buildChartSvg(
       <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" class="ch-axis-line"/>
       ${dots.join('')}
     </svg>`;
-    return { svg, pointCount: pts.length, summary: `${pts.length.toLocaleString()} points` };
+    return { svg, pointCount: pts.length, summary: job.pointCount > pts.length ? t('{0} of {1} points (random sample)', pts.length.toLocaleString(), job.pointCount.toLocaleString()) : `${pts.length.toLocaleString()} points` };
   }
 
   if (cfg.kind === 'bar') {
     const metric = cfg.metric ?? (cfg.yPath ? 'avg' : 'count');
-    const buckets = new Map<string, { count: number; sketch: QuantileSketch }>();
-    let total = 0;
-    for (const { value } of records) {
-      if (total++ >= 200_000) break;
-      const xv = getAt(value, cfg.xPath);
-      const label = xv === undefined ? '(missing)' : plainText(xv).slice(0, 32) || '(empty)';
-      let b = buckets.get(label);
-      if (!b) {
-        b = { count: 0, sketch: new QuantileSketch() };
-        buckets.set(label, b);
-      }
-      b.count++;
-      if (cfg.yPath) {
-        const yv = numOf(getAt(value, cfg.yPath));
-        if (yv !== null) b.sketch.add(yv);
-      }
-    }
-    const items = [...buckets.entries()]
+    const items = [...job.bars.entries()]
       .map(([label, b]) => {
         const val =
           metric === 'count' || !cfg.yPath
             ? b.count
             : metric === 'sum'
-              ? b.sketch.sum
+              ? b.sum
               : metric === 'p50'
-                ? b.sketch.quantile(0.5)
+                ? (b.sketch?.quantile(0.5) ?? NaN)
                 : metric === 'p95'
-                  ? b.sketch.quantile(0.95)
-                  : b.sketch.avg;
+                  ? (b.sketch?.quantile(0.95) ?? NaN)
+                  : b.sum / b.nums;
         return { label, val: Number.isFinite(val) ? val : 0 };
       })
       .sort((a, b) => b.val - a.val)
@@ -177,31 +249,23 @@ export function buildChartSvg(
   }
 
   // Time-series multi-line (buckets across [minTs, maxTs])
-  const samples: { ts: number; val: number; line: number }[] = [];
+  const { samples } = job;
   let minTs = Infinity, maxTs = -Infinity;
-  for (const { line, value } of records) {
-    if (samples.length >= 200_000) break;
-    const tv = getAt(value, cfg.xPath);
-    const parsedTs = tv !== undefined ? parseTimestampMs(tv) : undefined;
-    if (!parsedTs) continue;
-    const ms = parsedTs.epochMs;
-    const yv = cfg.yPath ? numOf(getAt(value, cfg.yPath)) : 1;
-    if (yv === null) continue;
-    if (ms < minTs) minTs = ms;
-    if (ms > maxTs) maxTs = ms;
-    samples.push({ ts: ms, val: yv, line });
+  for (let i = 0; i < samples.n; i++) {
+    if (samples.x[i] < minTs) minTs = samples.x[i];
+    if (samples.x[i] > maxTs) maxTs = samples.x[i];
   }
-  if (samples.length < 2) {
-    return { svg: `<svg viewBox="0 0 ${W} ${H}" class="chart-svg"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="currentColor" opacity="0.6">Need at least 2 timestamped records.</text></svg>`, pointCount: samples.length, summary: `${samples.length} points` };
+  if (samples.n < 2) {
+    return { svg: `<svg viewBox="0 0 ${W} ${H}" class="chart-svg"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="currentColor" opacity="0.6">Need at least 2 timestamped records.</text></svg>`, pointCount: samples.n, summary: `${samples.n} points` };
   }
-  const B = Math.min(48, Math.max(8, Math.floor(samples.length / 2)));
+  const B = Math.min(48, Math.max(8, Math.floor(samples.n / 2)));
   const span = maxTs - minTs || 1;
   const buckets = Array.from({ length: B }, () => ({ count: 0, sketch: new QuantileSketch(), firstLine: -1 }));
-  for (const s of samples) {
-    const idx = Math.min(B - 1, Math.floor(((s.ts - minTs) / span) * B));
-    buckets[idx].count++;
-    buckets[idx].sketch.add(s.val);
-    if (buckets[idx].firstLine < 0) buckets[idx].firstLine = s.line;
+  for (let i = 0; i < samples.n; i++) {
+    const b = buckets[Math.min(B - 1, Math.floor(((samples.x[i] - minTs) / span) * B))];
+    b.count++;
+    if (cfg.yPath) b.sketch.add(samples.y[i]);
+    if (b.firstLine < 0) b.firstLine = samples.line[i];
   }
   const series = cfg.yPath
     ? [
@@ -249,5 +313,5 @@ export function buildChartSvg(
     ${lines.join('')}
     ${legend.join('')}
   </svg>`;
-  return { svg, pointCount: samples.length, summary: `${samples.length.toLocaleString()} records in ${B} buckets` };
+  return { svg, pointCount: samples.n, summary: `${samples.n.toLocaleString()} records in ${B} buckets` };
 }

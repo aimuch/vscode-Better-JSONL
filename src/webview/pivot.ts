@@ -1,9 +1,10 @@
 // Nested field discovery and Group-By / Pivot aggregation engine.
 import { t } from '../shared/i18n';
 import type { JsonPath } from '../shared/protocol';
-import { esc, getAt, isContainer, isObj, pathToJq, pathToString, plainText, RawNum, type JObj, type JVal } from './json';
+import { esc, isContainer, isObj, pathToJq, pathToString, plainText, RawNum, type JObj, type JVal } from './json';
 import { compactJson } from './query';
-import { DistinctCounter, QuantileSketch } from './sketch';
+import { finish, ListRows, RowJob, type FieldReader, type Rows } from './rows';
+import { QuantileSketch } from './sketch';
 
 export interface DiscoveredPath {
   path: JsonPath;
@@ -92,6 +93,9 @@ export interface CrossTabResult {
   totalRecords: number;
   rowLabels: string[];
   colLabels: string[];
+  /** All groups there are; the largest ones are in the table. */
+  rowCount: number;
+  colCount: number;
   rowFilters: string[];
   colFilters: string[];
   /** Matrix[r][c] = { count, sum, avg, numCount } */
@@ -140,181 +144,219 @@ function jqFilterFor(path: JsonPath, rawVal: JVal | undefined): string {
   return `${jqPath} == ${compactJson(rawVal)}`;
 }
 
-const EXACT_QUANTILE_CAP = 8_192;
+/** Up to this many numbers the percentiles of a group are exact; beyond that they are within 1%. */
+export const EXACT_QUANTILE_CAP = 8_192;
 
-export function computePivot(
-  records: Iterable<JVal>,
-  groupBy: JsonPath,
-  metricPath: JsonPath | null,
-  sortBy: 'count' | 'sum' | 'avg' | 'group' = 'count',
-  maxRecords = 2_000_000,
-): PivotResult {
-  const buckets = new Map<
-    string,
-    { label: string; rawVal: JVal | undefined; count: number; nums: number[] | null; sketch: QuantileSketch | null }
-  >();
-  const distinct = new DistinctCounter();
-  let totalRecords = 0;
-  for (const rec of records) {
-    if (totalRecords >= maxRecords) break;
-    totalRecords++;
-    const gv = groupBy.length ? getAt(rec, groupBy) : rec;
-    const { keyId, label } = keyAndLabel(gv);
-    distinct.add(keyId);
-    let b = buckets.get(keyId);
-    if (!b) {
-      b = { label, rawVal: gv, count: 0, nums: [], sketch: null };
-      buckets.set(keyId, b);
-    }
-    b.count++;
-    if (metricPath) {
-      const mv = numOf(getAt(rec, metricPath));
-      if (mv !== undefined) {
-        if (b.sketch) {
-          b.sketch.add(mv);
-        } else {
-          b.nums!.push(mv);
-          if (b.nums!.length > EXACT_QUANTILE_CAP) {
-            const sk = new QuantileSketch(0.01);
-            for (const x of b.nums!) sk.add(x);
-            b.sketch = sk;
-            b.nums = null;
-          }
-        }
-      }
-    }
+/** One entry per different value, found by the value itself when it is a plain one. */
+class Groups<E extends { label: string; rawVal: JVal | undefined }> {
+  readonly map = new Map<string, E>();
+  private readonly byValue = new Map<JVal | undefined, E>();
+
+  constructor(private readonly make: (label: string, rawVal: JVal | undefined) => E) {}
+
+  of(v: JVal | undefined): E {
+    const known = this.byValue.get(v);
+    if (known) return known;
+    const { keyId, label } = keyAndLabel(v);
+    let e = this.map.get(keyId);
+    if (!e) this.map.set(keyId, (e = this.make(label, v)));
+    if (v === undefined || !isContainer(v)) this.byValue.set(v, e);
+    return e;
   }
-
-  const groups: PivotGroup[] = [...buckets.entries()].map(([keyId, b]) => {
-    const filterQuery = jqFilterFor(groupBy, b.rawVal);
-    let numCount = 0;
-    let sum = 0;
-    let min = 0;
-    let max = 0;
-    let avg = 0;
-    let p50 = 0;
-    let p95 = 0;
-    if (b.sketch) {
-      numCount = b.sketch.count;
-      sum = b.sketch.sum;
-      min = b.sketch.min;
-      max = b.sketch.max;
-      avg = b.sketch.avg;
-      p50 = b.sketch.quantile(0.5);
-      p95 = b.sketch.quantile(0.95);
-    } else if (b.nums && b.nums.length > 0) {
-      numCount = b.nums.length;
-      b.nums.sort((x, y) => x - y);
-      for (const x of b.nums) sum += x;
-      min = b.nums[0];
-      max = b.nums[b.nums.length - 1];
-      avg = sum / numCount;
-      const q = (p: number) => b.nums![Math.min(numCount - 1, Math.floor((numCount - 1) * p))];
-      p50 = q(0.5);
-      p95 = q(0.95);
-    }
-    return {
-      keyId,
-      label: b.label,
-      rawVal: b.rawVal,
-      count: b.count,
-      share: totalRecords > 0 ? b.count / totalRecords : 0,
-      filterQuery,
-      numCount,
-      sum,
-      avg,
-      min,
-      max,
-      p50,
-      p95,
-    };
-  });
-
-  groups.sort((a, b) => {
-    if (sortBy === 'sum') return b.sum - a.sum || b.count - a.count;
-    if (sortBy === 'avg') return b.avg - a.avg || b.count - a.count;
-    if (sortBy === 'group') return a.label.localeCompare(b.label);
-    return b.count - a.count || a.label.localeCompare(b.label);
-  });
-
-  return { totalRecords, groups, hasMetric: metricPath !== null, distinctGroups: distinct.estimate() };
 }
 
-/** Computes a 2D Cross-Tab Pivot matrix (Row dimension x Column dimension). */
-export function computeCrossTab(
-  records: Iterable<JVal>,
-  rowBy: JsonPath,
-  colBy: JsonPath,
-  metricPath: JsonPath | null,
-  maxRows = 30,
-  maxCols = 12,
-  maxRecords = 500_000,
-): CrossTabResult {
-  const rowTotalsMap = new Map<string, { label: string; rawVal: JVal | undefined; count: number }>();
-  const colTotalsMap = new Map<string, { label: string; rawVal: JVal | undefined; count: number }>();
-  const cellMap = new Map<string, { count: number; sum: number; numCount: number }>();
-  let totalRecords = 0;
+interface PivotBucket {
+  label: string;
+  rawVal: JVal | undefined;
+  count: number;
+  nums: number[] | null;
+  sketch: QuantileSketch | null;
+}
 
-  for (const rec of records) {
-    if (totalRecords >= maxRecords) break;
-    totalRecords++;
-    const rv = rowBy.length ? getAt(rec, rowBy) : rec;
-    const cv = colBy.length ? getAt(rec, colBy) : rec;
-    const rk = keyAndLabel(rv);
-    const ck = keyAndLabel(cv);
-    let rEnt = rowTotalsMap.get(rk.keyId);
-    if (!rEnt) {
-      rEnt = { label: rk.label, rawVal: rv, count: 0 };
-      rowTotalsMap.set(rk.keyId, rEnt);
+export class PivotJob extends RowJob {
+  private total = 0;
+  private readonly groups = new Groups<PivotBucket>((label, rawVal) => ({ label, rawVal, count: 0, nums: null, sketch: null }));
+  private readonly group: FieldReader;
+  private readonly metric: FieldReader | null;
+
+  constructor(
+    rows: Rows,
+    private readonly groupBy: JsonPath,
+    metricPath: JsonPath | null,
+  ) {
+    super(rows);
+    this.group = rows.field(groupBy);
+    this.metric = metricPath && rows.field(metricPath);
+  }
+
+  protected add(): void {
+    this.total++;
+    const b = this.groups.of(this.group());
+    b.count++;
+    const mv = this.metric ? numOf(this.metric()) : undefined;
+    if (mv === undefined) return;
+    if (b.sketch) {
+      b.sketch.add(mv);
+      return;
     }
-    rEnt.count++;
-    let cEnt = colTotalsMap.get(ck.keyId);
-    if (!cEnt) {
-      cEnt = { label: ck.label, rawVal: cv, count: 0 };
-      colTotalsMap.set(ck.keyId, cEnt);
-    }
-    cEnt.count++;
-    const pairKey = `${rk.keyId}\x00${ck.keyId}`;
-    let cell = cellMap.get(pairKey);
-    if (!cell) {
-      cell = { count: 0, sum: 0, numCount: 0 };
-      cellMap.set(pairKey, cell);
-    }
-    cell.count++;
-    if (metricPath) {
-      const mv = numOf(getAt(rec, metricPath));
-      if (mv !== undefined) {
-        cell.sum += mv;
-        cell.numCount++;
-      }
+    (b.nums ??= []).push(mv);
+    if (b.nums.length > EXACT_QUANTILE_CAP) {
+      b.sketch = new QuantileSketch(0.01);
+      for (const x of b.nums) b.sketch.add(x);
+      b.nums = null;
     }
   }
 
-  const topRows = [...rowTotalsMap.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, maxRows);
-  const topCols = [...colTotalsMap.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, maxCols);
-  let maxCell = 1;
-  const cells = topRows.map(([rk]) =>
-    topCols.map(([ck]) => {
-      const c = cellMap.get(`${rk}\x00${ck}`) ?? { count: 0, sum: 0, numCount: 0 };
-      const avg = c.numCount ? c.sum / c.numCount : 0;
-      const val = metricPath ? (c.numCount ? avg : 0) : c.count;
-      if (val > maxCell) maxCell = val;
-      return { count: c.count, sum: c.sum, avg, numCount: c.numCount };
-    }),
-  );
+  result(sortBy: 'count' | 'sum' | 'avg' | 'group' = 'count'): PivotResult {
+    const { total } = this;
+    const groups: PivotGroup[] = [...this.groups.map.entries()].map(([keyId, b]) => {
+      const filterQuery = jqFilterFor(this.groupBy, b.rawVal);
+      let numCount = 0;
+      let sum = 0;
+      let min = 0;
+      let max = 0;
+      let avg = 0;
+      let p50 = 0;
+      let p95 = 0;
+      if (b.sketch) {
+        numCount = b.sketch.count;
+        sum = b.sketch.sum;
+        min = b.sketch.min;
+        max = b.sketch.max;
+        avg = b.sketch.avg;
+        p50 = b.sketch.quantile(0.5);
+        p95 = b.sketch.quantile(0.95);
+      } else if (b.nums?.length) {
+        numCount = b.nums.length;
+        const nums = b.nums.sort((x, y) => x - y);
+        for (const x of b.nums) sum += x;
+        min = b.nums[0];
+        max = b.nums[b.nums.length - 1];
+        avg = sum / numCount;
+        const q = (p: number) => nums[Math.min(numCount - 1, Math.floor((numCount - 1) * p))];
+        p50 = q(0.5);
+        p95 = q(0.95);
+      }
+      return {
+        keyId,
+        label: b.label,
+        rawVal: b.rawVal,
+        count: b.count,
+        share: total > 0 ? b.count / total : 0,
+        filterQuery,
+        numCount,
+        sum,
+        avg,
+        min,
+        max,
+        p50,
+        p95,
+      };
+    });
 
-  return {
-    totalRecords,
-    rowLabels: topRows.map(([, r]) => r.label),
-    colLabels: topCols.map(([, c]) => c.label),
-    rowFilters: topRows.map(([, r]) => jqFilterFor(rowBy, r.rawVal)),
-    colFilters: topCols.map(([, c]) => jqFilterFor(colBy, c.rawVal)),
-    cells,
-    rowTotals: topRows.map(([, r]) => r.count),
-    colTotals: topCols.map(([, c]) => c.count),
-    maxCell,
-    hasMetric: metricPath !== null,
-  };
+    groups.sort((a, b) => {
+      if (sortBy === 'sum') return b.sum - a.sum || b.count - a.count;
+      if (sortBy === 'avg') return b.avg - a.avg || b.count - a.count;
+      if (sortBy === 'group') return a.label.localeCompare(b.label);
+      return b.count - a.count || a.label.localeCompare(b.label);
+    });
+
+    return { totalRecords: total, groups, hasMetric: this.metric !== null, distinctGroups: groups.length };
+  }
+}
+
+export function computePivot(records: Iterable<JVal>, groupBy: JsonPath, metricPath: JsonPath | null, sortBy: 'count' | 'sum' | 'avg' | 'group' = 'count'): PivotResult {
+  return finish(new PivotJob(new ListRows(records), groupBy, metricPath)).result(sortBy);
+}
+
+interface CrossCell {
+  count: number;
+  sum: number;
+  numCount: number;
+}
+
+interface CrossRow {
+  label: string;
+  rawVal: JVal | undefined;
+  count: number;
+  cells: Map<CrossCol, CrossCell>;
+}
+
+interface CrossCol {
+  label: string;
+  rawVal: JVal | undefined;
+  count: number;
+}
+
+/** A 2D pivot: one field gives the rows, another the columns. */
+export class CrossTabJob extends RowJob {
+  private total = 0;
+  private readonly rowGroups = new Groups<CrossRow>((label, rawVal) => ({ label, rawVal, count: 0, cells: new Map() }));
+  private readonly colGroups = new Groups<CrossCol>((label, rawVal) => ({ label, rawVal, count: 0 }));
+  private readonly read: [FieldReader, FieldReader, FieldReader | null];
+
+  constructor(
+    rows: Rows,
+    private readonly rowBy: JsonPath,
+    private readonly colBy: JsonPath,
+    metricPath: JsonPath | null,
+  ) {
+    super(rows);
+    this.read = [rows.field(rowBy), rows.field(colBy), metricPath && rows.field(metricPath)];
+  }
+
+  protected add(): void {
+    this.total++;
+    const [rowOf, colOf, metric] = this.read;
+    const r = this.rowGroups.of(rowOf());
+    const c = this.colGroups.of(colOf());
+    r.count++;
+    c.count++;
+    let cell = r.cells.get(c);
+    if (!cell) r.cells.set(c, (cell = { count: 0, sum: 0, numCount: 0 }));
+    cell.count++;
+    const mv = metric ? numOf(metric()) : undefined;
+    if (mv !== undefined) {
+      cell.sum += mv;
+      cell.numCount++;
+    }
+  }
+
+  result(maxRows = 30, maxCols = 12): CrossTabResult {
+    const hasMetric = this.read[2] !== null;
+    const rows = [...this.rowGroups.map.values()].sort((a, b) => b.count - a.count);
+    const cols = [...this.colGroups.map.values()].sort((a, b) => b.count - a.count);
+    const topRows = rows.slice(0, maxRows);
+    const topCols = cols.slice(0, maxCols);
+    let maxCell = 1;
+    const cells = topRows.map((r) =>
+      topCols.map((c) => {
+        const x = r.cells.get(c) ?? { count: 0, sum: 0, numCount: 0 };
+        const avg = x.numCount ? x.sum / x.numCount : 0;
+        const val = hasMetric ? avg : x.count;
+        if (val > maxCell) maxCell = val;
+        return { count: x.count, sum: x.sum, avg, numCount: x.numCount };
+      }),
+    );
+    return {
+      totalRecords: this.total,
+      rowLabels: topRows.map((r) => r.label),
+      colLabels: topCols.map((c) => c.label),
+      rowCount: rows.length,
+      colCount: cols.length,
+      rowFilters: topRows.map((r) => jqFilterFor(this.rowBy, r.rawVal)),
+      colFilters: topCols.map((c) => jqFilterFor(this.colBy, c.rawVal)),
+      cells,
+      rowTotals: topRows.map((r) => r.count),
+      colTotals: topCols.map((c) => c.count),
+      maxCell,
+      hasMetric,
+    };
+  }
+}
+
+export function computeCrossTab(records: Iterable<JVal>, rowBy: JsonPath, colBy: JsonPath, metricPath: JsonPath | null): CrossTabResult {
+  return finish(new CrossTabJob(new ListRows(records), rowBy, colBy, metricPath)).result();
 }
 
 export function renderCrossTabHtml(res: CrossTabResult): string {
@@ -337,13 +379,21 @@ function fmtNum(n: number): string {
   return Number.isInteger(n) ? n.toLocaleString() : Number(n.toPrecision(6)).toLocaleString();
 }
 
+/** Groups the table shows. */
+const MAX_PIVOT_ROWS = 500;
+
 export function renderPivotTableHtml(res: PivotResult): string {
   if (!res.groups.length) return `<div class="empty-note">${esc(t('No rows.'))}</div>`;
-  const maxCount = Math.max(1, ...res.groups.map((g) => g.count));
+  let maxCount = 1;
+  for (const g of res.groups) if (g.count > maxCount) maxCount = g.count;
+  const shown = res.groups.slice(0, MAX_PIVOT_ROWS);
+  // Percentiles of very large groups are estimated.
+  const about = shown.some((g) => g.numCount > EXACT_QUANTILE_CAP) ? ` title="${esc(t('Within 1% for groups with more than {0} numbers', EXACT_QUANTILE_CAP.toLocaleString()))}"` : '';
+  const near = about ? '≈ ' : '';
   const metricHead = res.hasMetric
-    ? `<th class="num">${esc(t('Sum'))}</th><th class="num">${esc(t('Avg'))}</th><th class="num">Min</th><th class="num">p50</th><th class="num">p95</th><th class="num">Max</th>`
+    ? `<th class="num">${esc(t('Sum'))}</th><th class="num">${esc(t('Avg'))}</th><th class="num">Min</th><th class="num"${about}>${near}p50</th><th class="num"${about}>${near}p95</th><th class="num">Max</th>`
     : '';
-  const rows = res.groups.slice(0, 500).map((g, idx) => {
+  const rows = shown.map((g, idx) => {
     const pct = (g.share * 100).toFixed(1) + '%';
     const barW = Math.max(2, Math.round((g.count / maxCount) * 100));
     const metricCells = res.hasMetric
@@ -358,5 +408,7 @@ export function renderPivotTableHtml(res: PivotResult): string {
       ${metricCells}
     </tr>`;
   });
-  return `<table class="cmp piv-tbl"><thead><tr><th>${esc(t('Group'))}</th><th class="num">${esc(t('Count'))}</th><th>${esc(t('Share'))}</th>${metricHead}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+  return `<table class="cmp piv-tbl"><thead><tr><th>${esc(t('Group'))}</th><th class="num">${esc(t('Count'))}</th><th>${esc(t('Share'))}</th>${metricHead}</tr></thead><tbody>${rows.join('')}</tbody></table>${
+    res.groups.length > shown.length ? `<div class="empty-note">${esc(t('The first {0} of {1} groups are shown.', shown.length.toLocaleString(), res.groups.length.toLocaleString()))}</div>` : ''
+  }`;
 }

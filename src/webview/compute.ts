@@ -1,9 +1,118 @@
-// Off-main-thread compute utilities:
-// 1. Cancelable time-sliced async runner so heavy scans keep UI at 60fps.
-// 2. Zero-dependency inline Blob Web Worker runner (when Worker + Blob are available in browser).
+// Work in slices: a large file never blocks the view, and a job can be stopped at any time.
+
+/** Work that is done in slices. */
+export interface Job {
+  /** 0 to 1. */
+  readonly progress: number;
+  /** Works for about `budgetMs`. Returns true when all is done. */
+  step(budgetMs: number): boolean;
+}
+
+/** Time of one slice of background work: short enough for smooth scrolling and typing. */
+export const SLICE_MS = 12;
+
+const tasks = new Map<number, () => void>();
+let nextTask = 0;
+let channel: MessageChannel | undefined;
+
+/**
+ * Runs `fn` in a later task and returns a function that cancels it.
+ * The task is a message, not a timer: the browser slows timers down a lot in a window that is
+ * in the background or covered, and a scan or search of a large file would almost stop there.
+ * Input and painting still come between two tasks. `waitMs` asks for a real pause (a timer).
+ */
+export function defer(fn: () => void, waitMs = 0): () => void {
+  // Node (the unit tests) would not exit while a message port is open.
+  if (waitMs > 0 || typeof document === 'undefined') {
+    const timer = setTimeout(fn, waitMs);
+    return () => clearTimeout(timer);
+  }
+  if (!channel) {
+    channel = new MessageChannel();
+    channel.port1.onmessage = (e: MessageEvent<number>) => {
+      const task = tasks.get(e.data);
+      tasks.delete(e.data);
+      task?.();
+    };
+  }
+  const id = nextTask++;
+  tasks.set(id, fn);
+  channel.port2.postMessage(id);
+  return () => tasks.delete(id);
+}
+
+/** A job written as a generator: it yields its progress now and then, and returns the result. */
+export class StepsJob<T> implements Job {
+  progress = 0;
+  value: T | undefined;
+
+  constructor(private readonly steps: Generator<number, T>) {}
+
+  step(budgetMs: number): boolean {
+    const end = performance.now() + budgetMs;
+    do {
+      const s = this.steps.next();
+      if (s.done) {
+        this.value = s.value;
+        this.progress = 1;
+        return true;
+      }
+      this.progress = s.value;
+    } while (performance.now() <= end);
+    return false;
+  }
+}
+
+export interface JobEvents<J extends Job> {
+  done(job: J): void;
+  /** Called after each slice but the last, with the share that is done (0 to 1). */
+  progress?(share: number): void;
+  failed?(error: unknown): void;
+  /** False: the job is not needed any more. */
+  wanted?(): boolean;
+}
+
+/**
+ * Runs a job. The first slice runs now and may take `firstMs`: a small document is done without a
+ * progress message in between. Returns a function that stops the job, or undefined when it is over.
+ */
+export function runJob<J extends Job>(job: J, on: JobEvents<J>, firstMs = 30): (() => void) | undefined {
+  let stopped = false;
+  let over = false;
+  let cancel: () => void = () => undefined;
+  const slice = (ms: number) => {
+    if (stopped) return;
+    if (on.wanted?.() === false) {
+      over = true;
+      return;
+    }
+    let done: boolean;
+    try {
+      done = job.step(ms);
+    } catch (e) {
+      over = true;
+      if (!on.failed) throw e;
+      on.failed(e);
+      return;
+    }
+    if (done) {
+      over = true;
+      on.done(job);
+      return;
+    }
+    on.progress?.(job.progress);
+    cancel = defer(() => slice(SLICE_MS));
+  };
+  slice(firstMs);
+  if (over) return undefined;
+  return () => {
+    stopped = true;
+    cancel();
+  };
+}
 
 export interface SliceOptions {
-  /** Target time budget per frame slice in ms (default 10ms). */
+  /** Target time budget per slice in ms. */
   budgetMs?: number;
   /** Optional AbortSignal to cancel in-flight work. */
   signal?: AbortSignal;
@@ -11,120 +120,25 @@ export interface SliceOptions {
   onProgress?: (done: number, total: number) => void;
 }
 
-const nextFrame = (): Promise<void> =>
-  new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
-    else setTimeout(resolve, 0);
-  });
-
 /**
  * Iterates indices [0, total) in non-blocking time slices, invoking `step(i)`.
  * Returns `true` if completed, `false` if aborted via `signal`.
  */
-export async function runSliced(
-  total: number,
-  step: (i: number) => boolean | void,
-  opts: SliceOptions = {},
-): Promise<boolean> {
+export async function runSliced(total: number, step: (i: number) => boolean | void, opts: SliceOptions = {}): Promise<boolean> {
   const budget = opts.budgetMs ?? 10;
   const sig = opts.signal;
-  const onProgress = opts.onProgress;
   let i = 0;
   while (i < total) {
     if (sig?.aborted) return false;
-    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const end = performance.now() + budget;
     while (i < total) {
       if (step(i) === false) return true;
       i++;
-      if ((i & 63) === 0) {
-        if (sig?.aborted) return false;
-        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (now - t0 >= budget) break;
-      }
+      if ((i & 63) === 0 && (sig?.aborted || performance.now() >= end)) break;
     }
-    onProgress?.(i, total);
-    if (i < total) await nextFrame();
+    if (sig?.aborted) return false;
+    opts.onProgress?.(i, total);
+    if (i < total) await new Promise<void>((resolve) => defer(resolve));
   }
   return !sig?.aborted;
-}
-
-/**
- * Runs a pure self-contained JS function inside an inline Blob Web Worker when supported,
- * falling back transparently to a microtask in Node or restricted environments.
- */
-export function runInInlineWorker<In, Out>(
-  fn: (input: In) => Out,
-  input: In,
-  signal?: AbortSignal,
-): Promise<Out> {
-  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    return new Promise((resolve, reject) => {
-      if (signal?.aborted) return reject(new Error('Aborted'));
-      setTimeout(() => {
-        if (signal?.aborted) return reject(new Error('Aborted'));
-        try {
-          resolve(fn(input));
-        } catch (e) {
-          reject(e);
-        }
-      }, 0);
-    });
-  }
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new Error('Aborted'));
-    const code = `self.onmessage = function(e) {
-      try {
-        var fn = (${fn.toString()});
-        self.postMessage({ ok: true, value: fn(e.data) });
-      } catch (err) {
-        self.postMessage({ ok: false, error: err && err.message ? err.message : String(err) });
-      }
-    };`;
-    let url = '';
-    let worker: Worker | null = null;
-    const cleanup = () => {
-      if (worker) {
-        worker.terminate();
-        worker = null;
-      }
-      if (url) {
-        URL.revokeObjectURL(url);
-        url = '';
-      }
-      signal?.removeEventListener('abort', onAbort);
-    };
-    const onAbort = () => {
-      cleanup();
-      reject(new Error('Aborted'));
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      const blob = new Blob([code], { type: 'application/javascript' });
-      url = URL.createObjectURL(blob);
-      worker = new Worker(url);
-      worker.onmessage = (ev) => {
-        const msg = ev.data as { ok: boolean; value?: Out; error?: string };
-        cleanup();
-        if (msg.ok) resolve(msg.value as Out);
-        else reject(new Error(msg.error ?? 'Worker error'));
-      };
-      worker.onerror = (ev) => {
-        cleanup();
-        // Fallback to main thread if CSP blocks blob worker in a legacy host
-        try {
-          resolve(fn(input));
-        } catch (err) {
-          reject(err ?? new Error(ev.message));
-        }
-      };
-      worker.postMessage(input);
-    } catch {
-      cleanup();
-      try {
-        resolve(fn(input));
-      } catch (err) {
-        reject(err);
-      }
-    }
-  });
 }
