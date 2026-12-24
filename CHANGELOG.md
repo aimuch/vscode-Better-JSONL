@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 - **Commit heatmap** of the Git repository that is open in VS Code: run **JSONL Next: Show Commit Heatmap of the Open Repository**, also in the **…** menu of the Source Control view. A calendar shows the commits (or changed lines) of each day; a second chart shows where the changes of each release, month or week went, by folder. Choose an author, click a square for its commits, or open the whole history as JSON Lines to use the grid, SQL and pivot on it.
 - **Every line counts**: SQL, Pivot, Charts, the timeline, field statistics, data quality, Go to time and file comparison now read all records. Before, some of them stopped at a limit without saying so (SQL at 250,000 records). Where a result is still a sample or an estimate, the view says it.
