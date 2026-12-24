@@ -204,7 +204,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request,
 
 The VSIX and the E2E report are uploaded as build artifacts.
 
-On every push to `main` (or a manual `workflow_dispatch` run, or a `v*` tag push), after all test jobs (including VS Code 1.85 compatibility) pass, the `release` job reads `version` from `package.json` (`v<version>`) and automatically creates the GitHub Release — or replaces the `.vsix` offline installer asset on the existing release when `version` is unchanged. To publish a new version, update `version` in `package.json`, commit, and push to `main`.
+On every push to `main` (or a manual `workflow_dispatch` run, or a `v*` tag push), after all test jobs (including VS Code 1.85 compatibility) pass, the `release` job reads `version` from `package.json` (`v<version>`) and creates the GitHub Release with the `.vsix` offline installer when that version has no release yet. A published release is never changed: later pushes with the same `version` only run the tests, and their VSIX is a build artifact of the run. To publish a new version, update `version` in `package.json`, commit, and push to `main`.
 
 When a new release is created, the workflow also publishes to the Visual Studio Marketplace when the repository has a `VSCE_PAT` secret, and to Open VSX when it has an `OVSX_PAT` secret. Without them these steps are skipped. The `publisher` in `package.json` must be a publisher that the token can publish for.
 
