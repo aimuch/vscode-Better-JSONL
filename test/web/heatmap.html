@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- The commit heatmap in a plain browser. Tests send the messages of the host. -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="/dist/webview.css">
+<link rel="stylesheet" href="/dist/heatmap.css">
+<script>
+  window.__posted = [];
+  window.acquireVsCodeApi = () => ({ postMessage: (m) => window.__posted.push(m), getState: () => undefined, setState: () => undefined });
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script>
+  // The fixed palettes of the "jsonlNext.theme" setting stand in for the colors of VS Code.
+  const theme = new URLSearchParams(location.search).get('theme') || 'dark';
+  document.body.className = `vscode-${theme}`;
+  document.body.dataset.theme = theme;
+</script>
+<script src="/dist/heatmap.js"></script>
+</body>
+</html>

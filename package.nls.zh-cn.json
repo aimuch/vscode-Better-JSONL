@@ -14,6 +14,7 @@
   "command.convertFormat": "JSONL Next: 转换 JSON 数组 ↔ JSON Lines",
   "command.compareFiles": "JSONL Next: 与另一个 JSON/JSONL 文件对比…",
   "command.mergeFiles": "JSONL Next: 合并打开多个 JSON/JSONL 文件…",
+  "command.showCommitHeatmap": "JSONL Next: 显示当前仓库的提交热力图",
   "config.defaultView": "打开时显示的视图。",
   "config.defaultView.formatted": "格式化卡片（JSONL 可选聚焦或全部展开）。",
   "config.defaultView.grid": "记录表格，嵌套值可展开为子表格。",

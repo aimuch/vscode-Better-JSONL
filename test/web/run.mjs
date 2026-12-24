@@ -2187,6 +2187,113 @@ await scenario('W59', 'Screen readers and keyboard: tree and grid roles, active 
   await shot('A side view of 262 px');
 });
 
+const heatmapUrl = base.replace('harness.html', 'heatmap.html');
+/** Commits as the host reads them, newest first: `n` of them, one every `hours`. */
+const history = (n, hours, end = Date.now()) =>
+  Array.from({ length: n }, (_, i) => ({
+    hash: (0xabc0000 + i).toString(16).padEnd(40, '0'),
+    day: new Date(end - i * hours * 3_600_000).toISOString().slice(0, 10),
+    author: ['Ada', 'Grace <script>', 'Linus'][i % 3],
+    subject: `change ${i} <img src=x onerror=alert(1)>`,
+    dirs: [['src/app', 10 + (i % 90), i % 30], ['src/lib', i % 40, i % 3], ...(i % 4 ? [] : [['docs', 5, 1]])],
+    ...(i % 40 === 20 ? { tags: [`v1.${Math.floor(n / 40) - Math.floor(i / 40)}.0`] } : {}),
+  }));
+async function openHeatmap(page, commits, init = {}, theme = 'dark') {
+  await page.goto(`${heatmapUrl}?theme=${theme}`);
+  await page.waitForFunction(() => window.__posted.some((m) => m.type === 'ready'));
+  await sendHistory(page, commits, init, theme);
+}
+const sendHistory = (page, commits, init, theme) =>
+  page.evaluate(
+    ([commits, init, theme]) => {
+      postMessage({ type: 'init', repo: 'shop', branch: 'main', lang: 'en', theme, several: false, ...init }, '*');
+      for (let i = 0; i < commits.length; i += 5000) postMessage({ type: 'commits', commits: commits.slice(i, i + 5000), progress: (i + 5000) / commits.length }, '*');
+      postMessage({ type: 'done', capped: false }, '*');
+      return new Promise((r) => setTimeout(r));
+    },
+    [commits, init, theme],
+  );
+
+await scenario('W60', 'Commit heatmap: calendar, modules, author, commit list, keyboard and actions', [], async ({ page, check, shot }) => {
+  const commits = history(300, 20);
+  await openHeatmap(page, commits, { several: true });
+  const count = (sel) => page.locator(sel).count();
+  check.eq('the numbers of the whole history', (await page.locator('.hm-facts span b').allInnerTexts()), ['300', String(new Set(commits.map((c) => c.day)).size), '3']);
+  check.eq('one square per active day', await count('.hm-day:not([data-l="0"])'), new Set(commits.map((c) => c.day)).size);
+  check.eq('releases are the first choice of columns', await page.locator('.hm-col[role="columnheader"]').last().innerText(), 'Unreleased');
+  const shares = await page.$$eval('.hm-table .hm-row:not(.dim)', (rows) => rows.slice(1).map((r) => parseInt(r.lastElementChild.textContent, 10)));
+  check.ok('the shares of a column add up to 100%', Math.abs(shares.reduce((a, b) => a + b, 0) - 100) <= 2, shares);
+
+  // A day: its commits, as text and not as HTML.
+  const day = commits[30].day;
+  await page.locator(`[id="d:${day}"]`).click();
+  check.eq('a click on a day lists its commits', await count('.hm-list li'), commits.filter((c) => c.day === day).length);
+  check.eq('subjects and names are text', [await count('.hm-list img'), await count('.hm-list script')], [0, 0]);
+  await page.locator('.hm-hash').first().click();
+  check.eq('the hash is copied', (await page.evaluate(() => window.__posted.at(-1))).type, 'copy');
+  await shot('Commit heatmap with the commits of one day');
+  await page.locator(`[id="d:${day}"]`).click();
+  check.eq('a second click closes the list', await count('.hm-list li'), 0);
+
+  // A module in a release.
+  await page.click('[data-set="month"]');
+  check.ok('months are the columns now', /^\d{4}-\d\d$/.test(await page.locator('.hm-col[role="columnheader"]').last().innerText()));
+  await page.click('[data-set="size"]');
+  const docs = page.locator('.hm-row', { has: page.locator('.hm-name', { hasText: 'docs' }) }).locator('.hm-cell').last();
+  const month = commits[0].day.slice(0, 7);
+  const inMonth = commits.filter((c) => c.day.startsWith(month) && c.dirs.length === 3);
+  check.eq('changed lines of a folder in a month', await docs.innerText(), String(inMonth.length * 6));
+  await docs.click();
+  check.eq('its commits are listed', await count('.hm-list li'), inMonth.length);
+  await page.keyboard.press('Escape');
+
+  await page.selectOption('[data-set="author"]', 'Grace <script>');
+  check.eq('one author', await page.locator('.hm-facts b').first().innerText(), '100');
+  await page.selectOption('[data-set="author"]', '');
+
+  await page.locator('.hm-days').focus();
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  const active = await page.getAttribute('.hm-days', 'aria-activedescendant');
+  await page.keyboard.press('Enter');
+  check.eq('the keyboard reaches a day and opens it', [active.startsWith('d:'), await page.getAttribute(`[id="${active}"]`, 'aria-selected')], [true, 'true']);
+  check.ok('its numbers are shown', (await page.locator('.hm-cal .hm-info').innerText()).startsWith(active.slice(2)));
+
+  for (const what of ['pick', 'refresh', 'jsonl']) await page.click(`[data-do="${what}"]`);
+  check.eq('the buttons ask the host', await page.evaluate(() => window.__posted.slice(-3).map((m) => m.type)), ['pickRepository', 'refresh', 'openAsJsonl']);
+});
+
+await scenario('W61', 'Commit heatmap: large, old and empty histories, errors, Chinese, light, narrow', [], async ({ page, check, shot }) => {
+  // 100,000 commits, the most the host sends.
+  const big = history(100_000, 0.5);
+  await openHeatmap(page, big.slice(0, 1), {});
+  const ms = await page.evaluate(async (n) => {
+    const base = Array.from({ length: n }, (_, i) => ({ hash: String(i), day: new Date(Date.now() - i * 1_800_000).toISOString().slice(0, 10), author: `a${i % 500}`, subject: 's', dirs: [[`m${i % 60}/x`, 3, 1], ['src', 9, 2]] }));
+    postMessage({ type: 'init', repo: 'big', branch: 'main', lang: 'en', theme: 'dark', several: false }, '*');
+    postMessage({ type: 'commits', commits: base, progress: 1 }, '*');
+    await new Promise((r) => setTimeout(r));
+    const t0 = performance.now();
+    postMessage({ type: 'done', capped: true }, '*');
+    await new Promise((r) => setTimeout(r));
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+    return performance.now() - t0;
+  }, big.length);
+  check.ok('100,000 commits are counted and painted in less than a second', ms < 1000, ms);
+  check.ok('left-out commits are mentioned', (await page.locator('.hm-note').innerText()).includes('Only the latest 100,000 commits'));
+
+  await sendHistory(page, history(50, 30, Date.UTC(2019, 5, 30)), { repo: 'old', lang: 'zh-cn' }, 'light');
+  check.eq('an old project starts with its last year', await page.locator('.hm-cal [data-set="year"]').inputValue(), '2019');
+  check.eq('Chinese texts', await page.locator('.hm-cal h2').innerText(), '每天的提交');
+  await page.setViewportSize({ width: 420, height: 800 });
+  check.eq('narrow: only the charts scroll sideways', await page.evaluate(() => document.querySelector('.hm-main').scrollWidth <= document.querySelector('.hm-main').clientWidth), true);
+  await shot('Commit heatmap, light, Chinese, in a narrow side view');
+
+  await sendHistory(page, [], { repo: 'empty' }, 'dark');
+  check.eq('no commits yet', await page.locator('.empty-title').innerText(), 'No commits yet');
+  await page.evaluate(() => (postMessage({ type: 'failed', message: 'fatal: bad object <b>HEAD</b>' }, '*'), new Promise((r) => setTimeout(r))));
+  check.eq('an error is shown as text', await page.locator('.empty-text').innerText(), 'fatal: bad object <b>HEAD</b>');
+});
+
 await browser.close();
 server.close();
 

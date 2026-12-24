@@ -64,6 +64,16 @@ Download `jsonl-next-<version>.vsix` from the [GitHub Releases](../../releases) 
 
 ![Graph view](docs/screenshots/graph.png)
 
+### Commit heatmap
+
+**JSONL Next: Show Commit Heatmap of the Open Repository** (Command Palette, or the **…** menu of the Source Control view) shows the Git history of the repository that is open in VS Code:
+
+- **Commits per day**: a calendar of the last 12 months or of one year, colored by commits or by changed lines.
+- **Where the changes went**: folders by release (Git tags), month or week, colored by their share of each column or by changed lines. A folder with a large part of the changes is split into its subfolders.
+- Choose one author, and click a square (or use the arrow keys and Enter) for its commits. **Open as JSONL** opens the whole history in the JSONL Next views, with the grid, SQL and pivot.
+
+It reads the checked-out branch with your own Git and sends nothing anywhere. Days are those of the author's time zone. Merge commits, binary files and lock files are not counted, and only the latest 100,000 commits are read. The workspace must be trusted.
+
 ### Large and compressed files
 
 VS Code does not give extensions the text of a file above 50 MB, and has no text view for compressed files. JSONL Next reads these files from disk itself, in their own panel:

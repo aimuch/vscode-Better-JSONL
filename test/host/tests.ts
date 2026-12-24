@@ -1,12 +1,15 @@
 // Extension-host E2E tests. They run in a real VS Code with the extension loaded.
 import * as assert from 'assert';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import * as zlib from 'zlib';
 import type { JsonlNextApi } from '../../src/extension';
+import { readHistory, repositoryOf } from '../../src/gitHistory';
 import type { ViewerSession } from '../../src/session';
+import type { HeatCommit } from '../../src/shared/gitLog';
 import { minifyJson, prettyJson } from '../../src/shared/jsonText';
 import type { RenderReport } from '../../src/shared/protocol';
 
@@ -974,6 +977,68 @@ describe('JSONL Next · extension host', () => {
       merged!.testSchemaTarget = vscode.Uri.file(schemaPath);
       await merged!.handle({ type: 'pickSchema' });
       merged!.panel.dispose();
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it('H37 the commit heatmap reads the history of a repository, and opens it as JSON Lines', async () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jsonl-next-git-')));
+    const git = (args: string[], day?: string) =>
+      execFileSync('git', ['-c', 'user.name=Ada', '-c', 'user.email=ada@example.com', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
+        cwd: dir,
+        env: { ...process.env, ...(day ? { GIT_AUTHOR_DATE: `${day}T12:00:00+08:00`, GIT_COMMITTER_DATE: `${day}T12:00:00+08:00` } : {}) },
+      }).toString();
+    const read = async (max?: number, signal = new AbortController().signal) => {
+      const commits: HeatCommit[] = [];
+      const end = await readHistory(dir, async (c) => commits.push(...c), signal, max);
+      return { ...end, commits };
+    };
+    try {
+      git(['init', '-q']);
+      assert.deepStrictEqual(await read(), { capped: false, commits: [] });
+
+      fs.mkdirSync(path.join(dir, 'src', '中 文'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', '中 文', 'a.txt'), 'one\ntwo\n');
+      git(['add', '-A']);
+      git(['commit', '-qm', 'first'], '2026-01-02');
+      git(['tag', 'v1.0.0']);
+      git(['mv', 'src/中 文/a.txt', 'src/b.txt']);
+      fs.writeFileSync(path.join(dir, 'README.md'), 'hello\n');
+      git(['add', '-A']);
+      git(['commit', '-qm', 'second: "quoted"'], '2026-02-03');
+
+      const all = await read();
+      assert.deepStrictEqual(
+        all.commits.map(({ hash: _, ...c }) => c),
+        [
+          { day: '2026-02-03', author: 'Ada', subject: 'second: "quoted"', dirs: [['', 1, 0]] },
+          { day: '2026-01-02', author: 'Ada', subject: 'first', dirs: [['src/中 文', 2, 0]], tags: ['v1.0.0'] },
+        ],
+      );
+      const capped = await read(1);
+      assert.deepStrictEqual([capped.capped, capped.commits.length], [true, 1]);
+      const stopped = new AbortController();
+      stopped.abort();
+      await assert.rejects(read(undefined, stopped.signal), { name: 'AbortError' });
+      assert.strictEqual(repositoryOf(path.join(dir, 'src', 'b.txt'), [path.dirname(dir), dir, `${dir}-other`]), dir);
+
+      // The Source Control view passes its repository.
+      await vscode.commands.executeCommand('jsonlNext.showCommitHeatmap', { rootUri: vscode.Uri.file(dir) });
+      const state = await waitFor(() => api.heatmap().complete && api.heatmap(), 'heatmap');
+      assert.deepStrictEqual([state.commits, state.visible], [2, true]);
+      const tab = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((x) => x.label.endsWith(path.basename(dir)));
+      assert.strictEqual(tab().length, 1);
+      await vscode.commands.executeCommand('jsonlNext.showCommitHeatmap', { rootUri: vscode.Uri.file(dir) });
+      await waitFor(() => api.heatmap().complete, 'heatmap again');
+      assert.strictEqual(tab().length, 1, 'the panel is used again');
+
+      const before = new Set(api.sessions());
+      await api.openHeatmapAsJsonl();
+      const s = await waitFor(() => api.sessions().find((x) => !before.has(x)), 'history as JSON Lines');
+      const r = await s.waitForReport((x) => x.stats.valid === 2 && parsed(x), 15000);
+      assert.ok(r.activeText?.includes('"subject":"second'), r.activeText);
+      s.panel.dispose();
     } finally {
       removeDir(dir);
     }

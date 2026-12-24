@@ -8,6 +8,8 @@
 !dist/extension.js
 !dist/webview.js
 !dist/webview.css
+!dist/heatmap.js
+!dist/heatmap.css
 !media/icon.png
 !media/glyph-light.svg
 !media/glyph-dark.svg

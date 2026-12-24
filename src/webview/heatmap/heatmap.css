@@ -1,0 +1,372 @@
+/* Commit heatmap. The controls and the design tokens come from style.css. */
+
+body {
+  /* One hue from weak to strong; --t is the text on it. */
+  --l0: color-mix(in srgb, var(--fg) 7%, var(--bg));
+  --l1: #0c3358;
+  --l2: #11508a;
+  --l3: #1f74bf;
+  --l4: #62abe8;
+  --l5: #bfe0fb;
+  --t1: #cfe6fa;
+  --t2: #e6f2fd;
+  --t3: #ffffff;
+  --t4: #06233d;
+  --t5: #06233d;
+}
+
+body.vscode-light,
+body.vscode-high-contrast-light,
+body[data-theme='light'] {
+  --l1: #dcecfb;
+  --l2: #a9d0f5;
+  --l3: #62a8e6;
+  --l4: #1c69b3;
+  --l5: #0a3d70;
+  --t1: #0a3d70;
+  --t2: #0a3d70;
+  --t3: #05213d;
+  --t4: #ffffff;
+  --t5: #ffffff;
+}
+
+body[data-theme='dark'] {
+  --l1: #0c3358;
+  --l2: #11508a;
+  --l3: #1f74bf;
+  --l4: #62abe8;
+  --l5: #bfe0fb;
+  --t1: #cfe6fa;
+  --t2: #e6f2fd;
+  --t3: #ffffff;
+  --t4: #06233d;
+  --t5: #06233d;
+}
+
+.hm-head {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+}
+
+.hm-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hm-progress {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+}
+
+.hm-progress i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.hm-main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+
+.hm-main > * {
+  max-width: 1120px;
+  margin-inline: auto;
+}
+
+.hm-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.hm-facts b {
+  color: var(--fg);
+  font-size: 1.35em;
+  font-weight: 600;
+}
+
+.hm-main section {
+  margin-top: 20px;
+}
+
+.hm-main section:empty {
+  display: none;
+}
+
+.hm-bar,
+.hm-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.hm-bar h2 {
+  margin: 0;
+  font-size: 1.08em;
+  font-weight: 600;
+}
+
+.hm-select {
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--vscode-dropdown-border, var(--border));
+  border-radius: var(--r-md);
+  background: var(--vscode-dropdown-background, var(--ctl));
+  color: var(--vscode-dropdown-foreground, var(--fg));
+  font: inherit;
+}
+
+.hm-select:focus-visible,
+.hm-grid:focus-visible,
+.hm-hash:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 0 3px var(--ring);
+}
+
+.hm-scroll {
+  margin: 6px -4px 0;
+  padding: 4px;
+  overflow-x: auto;
+}
+
+.hm-grid {
+  border-radius: var(--r-sm);
+}
+
+.hm-row {
+  display: grid;
+  align-items: center;
+}
+
+.hm-days {
+  min-width: 700px;
+}
+
+.hm-days .hm-row {
+  grid-template-columns: 32px repeat(var(--weeks), minmax(0, 1fr));
+  gap: 3px;
+  margin-bottom: 3px;
+}
+
+.hm-months {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.hm-wd {
+  height: 0;
+  font-size: 11px;
+  line-height: 0;
+}
+
+.hm-day {
+  aspect-ratio: 1;
+  border-radius: 3px;
+}
+
+.hm-table {
+  min-width: calc(260px + var(--cols) * 46px);
+  font-variant-numeric: tabular-nums;
+}
+
+.hm-table .hm-row {
+  grid-template-columns: 130px 124px repeat(var(--cols), minmax(43px, 1fr));
+  gap: 3px;
+  margin-bottom: 3px;
+}
+
+/* The start of a long path is the part to leave out. */
+.hm-name {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  overflow: hidden;
+  background: var(--bg);
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hm-sum {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.hm-add {
+  color: var(--vscode-gitDecoration-addedResourceForeground, var(--ok));
+}
+
+.hm-del {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, var(--err));
+}
+
+.hm-col {
+  overflow: hidden;
+  font-size: 11px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hm-cell {
+  height: 30px;
+  border-radius: var(--r-xs);
+  font-size: 11px;
+  line-height: 30px;
+  text-align: center;
+}
+
+.hm-day,
+.hm-cell {
+  cursor: pointer;
+}
+
+[data-l='0'] {
+  background: var(--l0);
+}
+
+[data-l='1'] {
+  background: var(--l1);
+  color: var(--t1);
+}
+
+[data-l='2'] {
+  background: var(--l2);
+  color: var(--t2);
+}
+
+[data-l='3'] {
+  background: var(--l3);
+  color: var(--t3);
+}
+
+[data-l='4'] {
+  background: var(--l4);
+  color: var(--t4);
+}
+
+[data-l='5'] {
+  background: var(--l5);
+  color: var(--t5);
+}
+
+.hm-day:hover,
+.hm-cell:hover,
+.hm-grid:focus-visible .hm-act {
+  box-shadow:
+    0 0 0 1px var(--bg),
+    0 0 0 2px var(--fg);
+}
+
+[data-key][aria-selected='true'] {
+  box-shadow:
+    0 0 0 1px var(--bg),
+    0 0 0 3px var(--accent);
+}
+
+/* High contrast: the borders of the cells do not depend on the colors. */
+body.vscode-high-contrast .hm-grid [data-l],
+body.vscode-high-contrast-light .hm-grid [data-l] {
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
+}
+
+.hm-foot {
+  justify-content: space-between;
+  margin-top: 4px;
+  min-height: 24px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hm-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.hm-legend i {
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+}
+
+.hm-list ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hm-list li {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) minmax(0, 140px) auto 130px;
+  gap: 10px;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 4px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.hm-list li > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hm-hash {
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--vscode-textLink-foreground, var(--accent));
+  font-family: var(--mono);
+  cursor: pointer;
+}
+
+.hm-hash:hover {
+  background: var(--ghost);
+}
+
+.hm-lines {
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hm-note {
+  margin-top: 20px;
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .hm-list li {
+    grid-template-columns: 72px minmax(0, 1fr) auto;
+  }
+
+  .hm-list li > .dim:not(.hm-date) {
+    display: none;
+  }
+
+  .hm-list li > .hm-lines {
+    display: none;
+  }
+}

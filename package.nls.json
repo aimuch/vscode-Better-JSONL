@@ -14,6 +14,7 @@
   "command.convertFormat": "JSONL Next: Convert JSON Array ↔ JSON Lines",
   "command.compareFiles": "JSONL Next: Compare With JSON/JSONL File…",
   "command.mergeFiles": "JSONL Next: Merge Open JSON/JSONL Files…",
+  "command.showCommitHeatmap": "JSONL Next: Show Commit Heatmap of the Open Repository",
   "config.defaultView": "The view that opens first.",
   "config.defaultView.formatted": "Formatted cards (Focus or Expand all for JSONL).",
   "config.defaultView.grid": "Grid of records with nested sub-grids.",

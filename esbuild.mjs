@@ -25,6 +25,17 @@ const builds = [
     target: 'chrome114',
   },
   {
+    entryPoints: ['src/webview/heatmap/main.ts'],
+    outfile: 'dist/heatmap.js',
+    platform: 'browser',
+    format: 'iife',
+    target: 'chrome114',
+  },
+  {
+    entryPoints: ['src/webview/heatmap/heatmap.css'],
+    outfile: 'dist/heatmap.css',
+  },
+  {
     entryPoints: ['src/webview/style.css'],
     outfile: 'dist/webview.css',
   },
@@ -38,7 +49,7 @@ const builds = [
     mainFields: ['module', 'main'],
   },
   {
-    entryPoints: ['test/unit/unit.test.ts', 'test/unit/engine.test.ts', 'test/unit/search.test.ts', 'test/unit/analysis.test.ts'],
+    entryPoints: ['test/unit/unit.test.ts', 'test/unit/engine.test.ts', 'test/unit/search.test.ts', 'test/unit/analysis.test.ts', 'test/unit/heatmap.test.ts'],
     outdir: 'dist-test/unit',
     platform: 'node',
     format: 'cjs',

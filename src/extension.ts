@@ -3,6 +3,7 @@ import { formatDocumentEnabled, isSupportedDocument, isSupportedPath, setTestMod
 import { setLang, t } from './shared/i18n';
 import { randomBytes } from 'crypto';
 import { COMPRESSED_VIEW_TYPE, CompressedEditorProvider, ViewerEditorProvider, VIEWER_VIEW_TYPE } from './customEditor';
+import { HeatmapPanel } from './heatmapPanel';
 import { compactLines, convertFormat, expandLines, formatJsonl } from './lineCommands';
 import { isGzipPath, readMergedJsonl } from './largeFile';
 import { PREVIEW_VIEW_TYPE, PreviewManager, resolveTarget } from './preview';
@@ -13,6 +14,8 @@ export interface JsonlNextApi {
   sessions(): ViewerSession[];
   preview(): ViewerSession | undefined;
   inspect(): SessionStateSnapshot[];
+  heatmap(): HeatmapPanel['state'];
+  openHeatmapAsJsonl(): void;
 }
 
 export function activate(context: vscode.ExtensionContext): JsonlNextApi {
@@ -137,6 +140,18 @@ export function activate(context: vscode.ExtensionContext): JsonlNextApi {
   const reg = (id: string, fn: (...args: any[]) => unknown) =>
     context.subscriptions.push(vscode.commands.registerCommand(id, fn));
 
+  /** Shows JSON Lines that are not in a file. */
+  const showText = (title: string, text: string): ViewerSession => {
+    const panel = vscode.window.createWebviewPanel(PREVIEW_VIEW_TYPE, title, vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true });
+    const session = new ViewerSession(panel, env, 'preview');
+    session.bindVirtual(title, text);
+    track(session);
+    return session;
+  };
+  const heatmap = new HeatmapPanel(context.extensionUri, showText);
+  context.subscriptions.push(heatmap);
+  reg('jsonlNext.showCommitHeatmap', (from?: unknown) => heatmap.show(from));
+
   reg('jsonlNext.openPreviewToSide', async (uri?: vscode.Uri) => {
     const what = await target(uri);
     if (what) preview.show(what, true);
@@ -204,17 +219,7 @@ export function activate(context: vscode.ExtensionContext): JsonlNextApi {
     if (!uris.length) return undefined;
     try {
       const text = await readMergedJsonl(uris);
-      const title = `Merged (${uris.length} files).jsonl`;
-      const panel = vscode.window.createWebviewPanel(
-        PREVIEW_VIEW_TYPE,
-        title,
-        vscode.ViewColumn.Active,
-        { enableScripts: true, retainContextWhenHidden: true },
-      );
-      const session = new ViewerSession(panel, env, 'preview');
-      session.bindVirtual(title, text);
-      track(session);
-      return session;
+      return showText(`Merged (${uris.length} files).jsonl`, text);
     } catch (e) {
       void vscode.window.showErrorMessage(t('JSONL Next could not read the file: {0}', e instanceof Error ? e.message : String(e)));
       return undefined;
@@ -225,6 +230,8 @@ export function activate(context: vscode.ExtensionContext): JsonlNextApi {
     sessions: () => [...sessions],
     preview: () => preview.current,
     inspect: () => [...sessions].map((s) => s.snapshot()),
+    heatmap: () => heatmap.state,
+    openHeatmapAsJsonl: () => heatmap.openAsJsonl(),
   };
 }
 

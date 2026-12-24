@@ -46,6 +46,12 @@ try {
     JSON.stringify({ 'window.restoreWindows': 'none', 'workbench.startupEditor': 'none', 'security.workspace.trust.enabled': false, 'window.menuStyle': 'custom' }),
   );
 
+  // The opened folder is a Git repository, for the commit heatmap.
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Ada', '-c', 'user.email=ada@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: fixtures, stdio: 'pipe' });
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-qm', 'Add the fixtures');
+
   // Above 50 MB: the preview scans it in workers.
   const bigLines = 400_000;
   await writeFile(
@@ -229,6 +235,23 @@ try {
     await page.screenshot({ path: join(outDir, 'large-file.png') });
     shots.push({ file: 'ui/large-file.png', label: 'A file of 400,000 lines in VS Code, searched' });
   }
+
+  // The command palette, without any argument: the heatmap finds the repository that is open.
+  // The search box keeps its keys to itself, so the focus leaves it first.
+  await large?.click('.status');
+  await page.keyboard.press('F1');
+  await page.waitForSelector('.quick-input-widget input', { timeout: 5000 });
+  await page.keyboard.type('Show Commit Heatmap');
+  await page.waitForFunction(() => [...document.querySelectorAll('.quick-input-list .monaco-list-row')].some((r) => r.textContent?.includes('Commit Heatmap')), null, { timeout: 5000 });
+  await page.keyboard.press('Enter');
+  let facts = '';
+  for (let t = 0; t < 60 && !facts; t++) {
+    await sleep(250);
+    for (const f of page.frames()) facts ||= await f.$eval('.hm-facts', (e) => e.innerText.replace(/\s+/g, ' ')).catch(() => '');
+  }
+  check('the commit heatmap shows the open repository', facts.startsWith('1 commit 1 active day 1 author'), facts);
+  await page.screenshot({ path: join(outDir, 'commit-heatmap.png') });
+  shots.push({ file: 'ui/commit-heatmap.png', label: 'Commit heatmap of the open folder in VS Code' });
 } catch (e) {
   check('run', false, String(e));
 } finally {
